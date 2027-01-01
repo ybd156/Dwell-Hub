@@ -994,16 +994,31 @@ pub async fn complete_xiaomi_oauth(
             _ => return Err(AppError::Invalid("授权流程 ID 不匹配，请重新生成授权链接".into())),
         }
     }
-    if flow.is_none() {
+    let Some(flow) = flow else {
         return Err(AppError::Invalid("授权流程不存在或已完成，请重新生成授权链接".into()));
+    };
+    // 授权链接里的 device_id / redirect_uri / client_id 在换令牌时必须与授权请求逐字一致。
+    // 旧版本生成的流程没有保存这组参数，升级后设备标识又已迁移，继续换令牌只会得到 96002；
+    // 因此直接判为过期，要求用户重新生成链接，而不是拿新参数去换旧授权码。
+    let (Some(saved_client_id), Some(saved_redirect_uri), Some(saved_device_id)) = (
+        flow.client_id.as_deref().filter(|v| !v.is_empty()),
+        flow.redirect_uri.as_deref().filter(|v| !v.is_empty()),
+        flow.device_id.as_deref().filter(|v| !v.is_empty()),
+    ) else {
+        let _ = store.delete_setting(XIAOMI_FLOW_KEY);
+        return Err(AppError::Invalid("授权链接由旧版本生成，参数已失效：请回到应用重新生成授权链接后再授权".into()));
+    };
+    // 授权链接有有效期：超时后旧链接可能指向已更换的参数或已被使用过的授权码，必须重新生成。
+    let age_ms = now_ms().saturating_sub(flow.created_at_ms);
+    if flow.created_at_ms <= 0 || age_ms > OAUTH_FLOW_TTL_MS {
+        let _ = store.delete_setting(XIAOMI_FLOW_KEY);
+        return Err(AppError::Invalid("授权链接已过期：请回到应用重新生成授权链接后再授权".into()));
     }
-    // 小米授权服务器回传的 state 与请求时附带的 state 不保证逐字一致（部分账号/入口会
-    // 改写或省略），不能拿它作为拒绝已完成授权流程的依据。流程是否存在、flow_id（若提供）
-    // 是否匹配已足以界定这是本机发起的授权；授权码本身由小米负责有效期与一次性校验。
-    let expected_state = xiaomi::oauth_state(&xiaomi_device_id(store)?);
+    // state 是防伪标记，必须与发起授权时保存的值一致。
     if let Some(s) = state.as_deref().filter(|s| !s.is_empty()) {
-        if s != expected_state && flow.as_ref().is_some_and(|f| s != f.state) {
-            tracing::warn!(eco = "xiaomi", "小米 OAuth 回调 state 与本机记录不一致，仍按已有流程继续校验授权码");
+        if s != flow.state {
+            tracing::warn!(eco = "xiaomi", "小米 OAuth 回调 state 与本机记录不一致，已拒绝");
+            return Err(AppError::Invalid("授权回调的 state 与本机授权请求不一致：请回到应用重新生成授权链接".into()));
         }
     }
     if code.is_empty() {
@@ -1011,23 +1026,10 @@ pub async fn complete_xiaomi_oauth(
     }
 
     let mut opts = xiaomi_options(store)?;
-    // 换令牌必须沿用发起授权时的同一组 client_id / redirect_uri / device_id。
-    // 新流程直接取保存值；旧流程（升级前生成）缺字段时，用迁移时保留的旧设备标识。
-    if let Some(f) = flow.as_ref() {
-        if let Some(v) = f.client_id.as_deref().filter(|v| !v.is_empty()) {
-            opts.client_id = v.to_string();
-        }
-        if let Some(v) = f.redirect_uri.as_deref().filter(|v| !v.is_empty()) {
-            opts.redirect_uri = v.to_string();
-        }
-        if let Some(v) = f.device_id.as_deref().filter(|v| !v.is_empty()) {
-            opts.device_id = v.to_string();
-        } else if let Some(legacy) = store.get_setting("account:xiaomi:device_id_legacy").map_err(persist_err)? {
-            if !legacy.trim().is_empty() {
-                opts.device_id = legacy;
-            }
-        }
-    }
+    // 换令牌沿用发起授权时保存的同一组 client_id / redirect_uri / device_id。
+    opts.client_id = saved_client_id.to_string();
+    opts.redirect_uri = saved_redirect_uri.to_string();
+    opts.device_id = saved_device_id.to_string();
     tracing::info!(eco = "xiaomi", device_id = %opts.device_id, redirect_uri = %opts.redirect_uri, "小米 OAuth 换取令牌");
     let oauth = XiaomiOAuthClient::new(opts.clone());
     let token = oauth
@@ -2451,17 +2453,32 @@ mod tests {
         assert!(bad.is_err());
         assert_eq!(calls.load(Ordering::SeqCst), 0);
 
-        // 页面停留超过 15 分钟导致流程记录过期：回调 state 仍与本机一致时允许完成。
-        let mut stale: PendingOAuth =
+        // 超过有效期的旧授权链接必须被拒绝且不能消耗授权码。
+        let fresh: PendingOAuth =
             serde_json::from_str(&store.get_setting(XIAOMI_FLOW_KEY).unwrap().unwrap()).unwrap();
+        let mut stale = fresh.clone();
         stale.created_at_ms = now_ms() - OAUTH_FLOW_TTL_MS - 1000;
         store
             .set_setting(XIAOMI_FLOW_KEY, &serde_json::to_string(&stale).unwrap())
             .unwrap();
+        let expired = hub.complete_account_oauth("xiaomi", OAuthCompleteRequest {
+            flow_id: Some(start.flow_id.clone()), code: Some("mock-code".into()), state: Some(stale.state.clone()), home_id: None, hub_ip: None,
+        }).await;
+        let expired_msg = expired.expect_err("过期授权链接应被拒绝").to_string();
+        assert!(expired_msg.contains("过期"), "unexpected error: {expired_msg}");
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "过期流程不应消耗授权码");
+        // 恢复有效流程；state 不一致同样拒绝。
+        store
+            .set_setting(XIAOMI_FLOW_KEY, &serde_json::to_string(&fresh).unwrap())
+            .unwrap();
+        let bad_state = hub.complete_account_oauth("xiaomi", OAuthCompleteRequest {
+            flow_id: Some(start.flow_id.clone()), code: Some("mock-code".into()), state: Some("wrong-state".into()), home_id: None, hub_ip: None,
+        }).await;
+        assert!(bad_state.is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "state 不一致不应消耗授权码");
 
-        // 流程记录过期、且回调未回传 state：授权码仍应可完成，不能因页面停留时间或缺少 state 被判过期。
-        // 给出的中枢 IP 不可达 → 凭证落盘，并自动退回米家云端模式（不再要求补全中枢 IP）。
-        let callback = "http://127.0.0.1:8787/api/v1/accounts/xiaomi/oauth/callback?code=mock-code&state=xiaomi-returned-different-state".to_string();
+        // 有效流程、state 正确、给出的中枢 IP 不可达 → 凭证落盘，并自动退回米家云端模式。
+        let callback = format!("http://127.0.0.1:8787/api/v1/accounts/xiaomi/oauth/callback?code=mock-code&state={}", fresh.state);
         let res = hub.complete_account_oauth("xiaomi", OAuthCompleteRequest {
             flow_id: Some(start.flow_id.clone()), code: Some(callback), state: None, home_id: None, hub_ip: Some("127.0.0.1".into()),
         }).await.expect("complete");

@@ -372,6 +372,16 @@ impl XiaomiOAuthClient {
         Ok(url.to_string())
     }
 
+    /// 换令牌与刷新令牌都必须提交与授权时一致的 client_id；纯数字按整数发送。
+    fn client_id_value(&self) -> Value {
+        self.opts
+            .client_id
+            .trim()
+            .parse::<u64>()
+            .map(Value::from)
+            .unwrap_or_else(|_| Value::from(self.opts.client_id.clone()))
+    }
+
     async fn token_request(&self, data: Value) -> Result<XiaomiToken, AccountError> {
         let http = client(self.opts.timeout)?;
         let url = format!("{}/app/v2/ha/oauth/get_token", self.opts.endpoints.oauth_base.trim_end_matches('/'));
@@ -403,7 +413,7 @@ impl XiaomiOAuthClient {
             return Err(AccountError::Login("小米授权码为空".into()));
         }
         // 参考实现把 client_id 作为整数提交；纯数字 client_id 按整数发送，兼容自定义字符串。
-        let client_id = self.opts.client_id.trim().parse::<u64>().map(Value::from).unwrap_or_else(|_| Value::from(self.opts.client_id.clone()));
+        let client_id = self.client_id_value();
         self.token_request(json!({
             "client_id": client_id,
             "redirect_uri": self.opts.redirect_uri,
@@ -420,7 +430,7 @@ impl XiaomiOAuthClient {
         }
         match self
             .token_request(json!({
-                "client_id": self.opts.client_id,
+                "client_id": self.client_id_value(),
                 "redirect_uri": self.opts.redirect_uri,
                 "refresh_token": refresh_token,
             }))
