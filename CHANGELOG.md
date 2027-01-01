@@ -26,6 +26,7 @@
 - `.fpk` 改用官方 `fnpack 1.3.3` 打包，外层包含 `app.tgz` 与 `cmd/`、`config/`、`wizard/`、`manifest`，修复飞牛手动安装时提示「解压 app.tgz 失败」。此前直接对应用目录打 tar.gz 得到的不是 fnOS 安装包。
 - fnOS manifest 版本改为三段整数 `2027.1.2`（年份.月份.第几次修改），满足 fnpack 的 `x.y.z` 校验；应用内展示版本仍为 `2027.01.01.2`。
 - 包内 `dwelld` 改为 `x86_64-unknown-linux-musl` 静态链接（`static-pie`），不再依赖构建机的 glibc 2.39，修复飞牛安装时报「dwelld 二进制无法执行，安装包可能已损坏」。构建脚本会校验二进制确为静态链接并执行 `--version`，不满足则拒绝打包。
+- 飞牛安装/设置向导不再询问「自动更新到新版本」，也不写入 `update.env`；自动更新只由应用内「我的 → 系统更新」控制。此前 `config_callback` 写入的 `DWELL_AUTO_UPDATE=true` 会在每次重启时覆盖应用内关闭自动更新的选择，此问题一并修复。
 
 ## [2027.01.01.1] - 2027-01-01
 

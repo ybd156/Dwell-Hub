@@ -439,24 +439,15 @@ async fn run_real(args: &Args) -> anyhow::Result<()> {
         })
         .or_else(default_static_dir);
 
-    // 在线更新：auto_update 持久化在 settings 的 update.config，默认开启。
-    // 飞牛 OS 安装/设置向导写入的 update.env 通过 DWELL_AUTO_UPDATE 在启动时注入；未设置时以数据库为准。
-    let env_auto_update = std::env::var("DWELL_AUTO_UPDATE")
+    // 在线更新：auto_update 只持久化在 settings 的 update.config（应用内「系统更新」开关），默认开启。
+    // 飞牛安装/设置向导不收集任何配置，避免启动环境变量覆盖用户在应用内保存的选择。
+    let auto_update = store
+        .get_setting("update.config")
         .ok()
-        .and_then(|v| match v.trim().to_ascii_lowercase().as_str() {
-            "true" | "1" | "yes" | "on" => Some(true),
-            "false" | "0" | "no" | "off" => Some(false),
-            _ => None,
-        });
-    let auto_update = env_auto_update.unwrap_or_else(|| {
-        store
-            .get_setting("update.config")
-            .ok()
-            .flatten()
-            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-            .and_then(|v| v.get("auto_update").and_then(|b| b.as_bool()))
-            .unwrap_or(true)
-    });
+        .flatten()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| v.get("auto_update").and_then(|b| b.as_bool()))
+        .unwrap_or(true);
     let updater = update::UpdateManager::new(data_dir.clone(), static_dir.clone(), auto_update);
 
     let hub = Arc::new(

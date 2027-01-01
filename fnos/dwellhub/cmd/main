@@ -12,7 +12,6 @@ CONFIG_FILE="${PKGVAR}/hub.json"
 PID_FILE="${PKGVAR}/dwelld.pid"
 CHILD_PID_FILE="${PKGVAR}/dwelld.child.pid"
 LOG_FILE="${PKGVAR}/dwelld.log"
-UPDATE_ENV="${PKGVAR}/update.env"
 # 默认走飞牛统一网关：监听 $TRIM_APPDEST/app.sock，由网关完成登录校验并转发 X-Trim-* 身份头。
 # 仅当显式设置 DWELL_FNOS_BIND（如 0.0.0.0:8787）时才改为独立 TCP 监听，用于排障。
 GATEWAY_SOCKET="${DWELL_GATEWAY_SOCKET:-${TRIM_APPDEST:-${APPDEST}}/app.sock}"
@@ -39,10 +38,6 @@ supervise() {
     while true; do
         export DWELL_SUPERVISED=1
         export DWELL_PLATFORM=fnos
-        if [ -f "${UPDATE_ENV}" ]; then
-            # written by config_callback from the settings wizard: export DWELL_AUTO_UPDATE=true|false
-            . "${UPDATE_ENV}" 2>/dev/null || true
-        fi
         cd "${PKGVAR}" || exit 1
         "${SERVER_BIN}" --config "${CONFIG_FILE}" --static-dir "${WWW_DIR}" --data-dir "${DATA_DIR}" "${LISTEN_ARGS[@]}" &
         child=$!

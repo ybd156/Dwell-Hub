@@ -29,9 +29,5 @@ log_info "Bundled ${SERVER_VERSION}."
 printf '%s\n' "${TRIM_APPVER:-unknown}" >"${VERSION_FILE}"
 chmod 644 "${VERSION_FILE}" 2>/dev/null || true
 
-if [ -n "${wizard_auto_update:-}" ] && [ -f "${CMD_DIR}/config_callback" ]; then
-    bash "${CMD_DIR}/config_callback" || log_error "无法保存安装向导中的设置。"
-fi
-
 log_info "Installation of ${APPNAME} ${TRIM_APPVER:-} finished."
 exit 0
