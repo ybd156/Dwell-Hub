@@ -1,0 +1,453 @@
+//! 后端契约：由 `dwelld` 实现，`dwell-api` 只依赖这个 trait。
+//!
+//! 这样 REST / WebSocket 层可以脱离真实适配器与守护进程独立测试（见 `tests/` 中的 `FakeBackend`）。
+
+use async_trait::async_trait;
+use dwell_core::app::{AppError, AppState, Automation, RunReport, Scene, SecurityMode};
+use dwell_core::model::{Ack, Device, DeviceCommand};
+use dwell_core::registry::{HomeSnapshot, RegistryEvent};
+use dwell_camera::{
+    CameraConfig, CameraError, CameraEvent, CameraInfo, DiscoveredCamera, GbPlatformInfo,
+    LiveSubscription, PtzCommand, PtzPreset, RecordingSegment, TalkSession,
+};
+use dwell_core::AdapterHealth;
+use serde::{Deserialize, Serialize};
+use tokio::sync::broadcast;
+
+/// 云端账号下保存的一台设备（只读视图）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloudDeviceView {
+    pub device_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub model: Option<String>,
+    pub kind: String,
+    #[serde(default)]
+    pub room_name: Option<String>,
+    pub has_key: bool,
+    pub connected: bool,
+}
+
+/// 已绑定生态账号的对外视图。**绝不包含**密码、token、设备 key。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountBindingView {
+    /// `gree` / `midea` / `xiaomi`。
+    pub ecosystem: String,
+    /// 登录账号（手机号/邮箱；可按实现做部分脱敏）。
+    pub account: String,
+    /// 云区域（格力：cn/us/eu/...；美的：cn）。
+    pub region: String,
+    /// 绑定时间（Unix 毫秒）。
+    pub bound_at: i64,
+    /// 云端返回的设备总数。
+    pub devices: usize,
+    /// 当前已接入本地适配器的设备数。
+    pub connected_devices: usize,
+    /// `active`（已生效）或 `needs_setup`（已取到云端密钥，等待补全局域网信息）。
+    pub status: String,
+    /// 给用户的下一步说明。
+    #[serde(default)]
+    pub note: Option<String>,
+    /// 是否支持自动续期（小米 OAuth 刷新令牌，或已开启「加密保存密码」的格力/美的）。
+    #[serde(default)]
+    pub renewable: bool,
+    /// 是否已开启自动续期。
+    #[serde(default)]
+    pub auto_renew: bool,
+    /// 当前访问令牌 / 证书到期时间（Unix 毫秒）；本地长期密钥为空。
+    #[serde(default)]
+    pub expires_at: Option<i64>,
+    /// 最近一次成功续期时间（Unix 毫秒）。
+    #[serde(default)]
+    pub last_renewed_at: Option<i64>,
+    /// 最近一次自动续期失败原因；成功后清空。
+    #[serde(default)]
+    pub renew_error: Option<String>,
+    /// 绑定时从云端拉取并保存在本地的设备清单（含未接入本地适配器的设备）。
+    #[serde(default)]
+    pub cloud_devices: Vec<CloudDeviceView>,
+}
+
+/// 云端设备清单同步结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountSyncResult {
+    /// 同步后的绑定视图（含最新 `cloud_devices`）。
+    pub binding: AccountBindingView,
+    /// 本次新增到绑定清单的云端设备数。
+    pub added: usize,
+    /// 同步后云端清单总设备数。
+    pub total: usize,
+    /// 给用户看的简短说明。
+    pub message: String,
+}
+
+/// 启动 OAuth 授权请求。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct OAuthStartRequest {
+    /// 云区域，小米仅 `cn` 支持中枢本地控制；缺省 `cn`。
+    #[serde(default)]
+    pub region: Option<String>,
+}
+
+/// 小米 OAuth 授权启动结果。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OAuthStartView {
+    pub flow_id: String,
+    pub auth_url: String,
+    pub state: String,
+    /// 授权流程有效期（秒）。
+    pub expires_in_secs: i64,
+}
+
+/// 小米 OAuth 回调完成请求。`code` 可直接填授权码，也可粘贴完整回调 URL；`state` 可选（回调路由会带）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct OAuthCompleteRequest {
+    #[serde(default)]
+    pub flow_id: Option<String>,
+    #[serde(default)]
+    pub code: Option<String>,
+    #[serde(default)]
+    pub state: Option<String>,
+    /// 多家庭账号可选指定要接入的家庭 ID；缺省取第一个家庭。
+    #[serde(default)]
+    pub home_id: Option<String>,
+    /// 小米中枢网关局域网 IP（可选；缺省用 mDNS 自动发现）。
+    #[serde(default)]
+    pub hub_ip: Option<String>,
+}
+
+/// 某台尚未接入的云端设备（等待用户补充 IP 或暂不支持）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingDevice {
+    /// 生态内设备标识（格力为 MAC，美的为 applianceId）。
+    pub device_id: String,
+    pub name: String,
+    /// `ac` / `water_heater` / `gas_water_heater` / `unknown`。
+    pub kind: String,
+    #[serde(default)]
+    pub model: Option<String>,
+    /// 为什么还没接入（例如“需要局域网 IP”）。
+    pub reason: String,
+}
+
+/// 用户为某台设备手工指定的局域网地址。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceAddress {
+    pub device_id: String,
+    pub ip: String,
+    #[serde(default)]
+    pub port: Option<u16>,
+}
+
+/// 绑定请求。密码只用于本次云登录，不落盘、不回显。
+#[derive(Debug, Clone, Deserialize)]
+pub struct BindAccountRequest {
+    pub ecosystem: String,
+    pub account: String,
+    pub password: String,
+    #[serde(default)]
+    pub region: Option<String>,
+    /// 可选的局域网地址：美的设备必须提供；格力设备在 UDP 发现失败时可手工补。
+    #[serde(default)]
+    pub addresses: Vec<DeviceAddress>,
+    /// 是否用本机加密 vault 保存密码以便自动续期（默认否；小米 OAuth 的刷新令牌总会加密保存）。
+    #[serde(default)]
+    pub auto_renew: bool,
+}
+
+/// 绑定结果。
+#[derive(Debug, Clone, Serialize)]
+pub struct BindAccountResult {
+    pub binding: AccountBindingView,
+    /// 本次新接入（已开始连接）的设备数。
+    pub added_devices: usize,
+    /// 还需要用户处理的设备（例如缺 IP）。
+    #[serde(default)]
+    pub pending_devices: Vec<PendingDevice>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+}
+
+/// Hub 后端抽象。
+///
+/// 实现者需保证：
+/// - `snapshot()` 与 `subscribe()` 来自同一份影子状态；
+/// - `command()` 提交到适配器并等待真实回执，任何失败都映射为 `Ack`，**永不 panic**；
+/// - `subscribe()` 的广播容量有限，消费过慢的订阅者会收到 `Lagged`（API 层会转成 `resync` 帧）。
+#[async_trait]
+pub trait HubBackend: Send + Sync + 'static {
+    /// 当前全量快照（家庭信息、设备、序号、服务器时间）。
+    fn snapshot(&self) -> HomeSnapshot;
+
+    /// 订阅影子事件广播；每个 WebSocket 连接持有一个独立的接收端。
+    fn subscribe(&self) -> broadcast::Receiver<RegistryEvent>;
+
+    /// 各生态适配器的健康状态，供“生态接入”页展示。默认无适配器。
+    fn adapters(&self) -> Vec<AdapterHealth> {
+        Vec::new()
+    }
+
+    /// 提交指令并等待回执。失败以 `Ack { ok: false, code, .. }` 表达，不返回 `Err`、不 panic。
+    async fn command(&self, cmd: DeviceCommand) -> Ack;
+
+    /// 后端是否健康（供 `/health` 的 `backend_ok` 字段）。默认健康。
+    fn ping(&self) -> bool {
+        true
+    }
+
+    /// 是否为模拟后端（供 `/health` 的 `simulated` 字段）。默认是真实后端；
+    /// 只有明确以 `--sim` 启动的实现才应返回 `true`，前端据此标注“模拟设备”。
+    fn simulated(&self) -> bool {
+        false
+    }
+
+    // ------------------------------------------------------------------
+    // 家居应用层：场景 / 自动化 / 安防 / 消息。
+    // 默认实现返回空状态或“不支持”，这样只关心设备影子的后端无需实现它们。
+    // ------------------------------------------------------------------
+
+    /// 读取当前应用状态全量。
+    async fn app_state(&self) -> Result<AppState, AppError> {
+        Ok(AppState::empty())
+    }
+
+    /// 新建或覆盖一个场景（按 `scene.id`）。
+    async fn save_scene(&self, _scene: Scene) -> Result<AppState, AppError> {
+        Err(AppError::Unsupported(
+            "backend does not support scenes".into(),
+        ))
+    }
+
+    /// 删除场景。
+    async fn delete_scene(&self, _id: &str) -> Result<AppState, AppError> {
+        Err(AppError::Unsupported(
+            "backend does not support scenes".into(),
+        ))
+    }
+
+    /// 本地执行场景，返回逐设备结果。
+    async fn run_scene(&self, _id: &str) -> Result<RunReport, AppError> {
+        Err(AppError::Unsupported(
+            "backend does not support scenes".into(),
+        ))
+    }
+
+    /// 新建或覆盖一条自动化规则（按 `auto.id`）。
+    async fn save_automation(&self, _auto: Automation) -> Result<AppState, AppError> {
+        Err(AppError::Unsupported(
+            "backend does not support automations".into(),
+        ))
+    }
+
+    /// 删除自动化规则。
+    async fn delete_automation(&self, _id: &str) -> Result<AppState, AppError> {
+        Err(AppError::Unsupported(
+            "backend does not support automations".into(),
+        ))
+    }
+
+    /// 启用或停用自动化规则。
+    async fn set_automation_enabled(
+        &self,
+        _id: &str,
+        _enabled: bool,
+    ) -> Result<AppState, AppError> {
+        Err(AppError::Unsupported(
+            "backend does not support automations".into(),
+        ))
+    }
+
+    /// 切换安防模式。
+    async fn set_security(&self, _mode: SecurityMode) -> Result<AppState, AppError> {
+        Err(AppError::Unsupported(
+            "backend does not support security".into(),
+        ))
+    }
+
+    /// 标记消息已读：`id == None` 表示全部已读。
+    async fn mark_messages_read(&self, _id: Option<String>) -> Result<AppState, AppError> {
+        Err(AppError::Unsupported(
+            "backend does not support messages".into(),
+        ))
+    }
+
+    /// 清空消息。
+    async fn clear_messages(&self) -> Result<AppState, AppError> {
+        Err(AppError::Unsupported(
+            "backend does not support messages".into(),
+        ))
+    }
+
+    // ------------------------------------------------------------------
+    // 账号绑定：把云账号下的设备凭据接入本地中枢。
+    // 默认不支持；真实中枢（dwelld）覆盖实现，测试替身无需关心。
+    // ------------------------------------------------------------------
+
+    /// 列出已绑定账号（不含任何密钥）。
+    async fn account_bindings(&self) -> Result<Vec<AccountBindingView>, AppError> {
+        Ok(Vec::new())
+    }
+
+    /// 云登录并接入设备。密码不落盘；设备本地密钥加密保存在 vault。
+    async fn bind_account(&self, _req: BindAccountRequest) -> Result<BindAccountResult, AppError> {
+        Err(AppError::Unsupported(
+            "backend does not support account binding".into(),
+        ))
+    }
+
+    /// 启动生态 OAuth 授权（当前仅小米米家）。
+    async fn start_account_oauth(&self, _req: OAuthStartRequest) -> Result<OAuthStartView, AppError> {
+        Err(AppError::Unsupported(
+            "backend does not support account oauth".into(),
+        ))
+    }
+
+    /// 完成 OAuth 授权并接入设备。
+    async fn complete_account_oauth(
+        &self,
+        _eco: &str,
+        _req: OAuthCompleteRequest,
+    ) -> Result<BindAccountResult, AppError> {
+        Err(AppError::Unsupported(
+            "backend does not support account oauth".into(),
+        ))
+    }
+
+    /// 立即续期指定生态的绑定凭证。
+    async fn renew_account(&self, _eco: &str) -> Result<AccountBindingView, AppError> {
+        Err(AppError::Unsupported(
+            "backend does not support account renewal".into(),
+        ))
+    }
+
+    /// 重新从云端拉取设备清单并合并进本地绑定（新增设备、更新名称/型号/房间）。
+    async fn sync_account(&self, _eco: &str) -> Result<AccountSyncResult, AppError> {
+        Err(AppError::Unsupported(
+            "backend does not support cloud sync".into(),
+        ))
+    }
+
+    /// 手动指定设备所属房间（本地持久化，覆盖云端房间）。`room_name` 为空表示撤销手动指定。
+    async fn set_device_room(
+        &self,
+        _id: &str,
+        _room_id: Option<String>,
+        _room_name: String,
+    ) -> Result<Device, AppError> {
+        Err(AppError::Unsupported(
+            "backend does not support assigning device rooms".into(),
+        ))
+    }
+
+    /// 设置设备的显示方式：`merged`（多路开关合并为一个设备）或 `split`（每路拆成独立设备）。
+    /// 返回更新后的完整偏好表（设备 id → 模式）。
+    async fn set_device_display(
+        &self,
+        _id: &str,
+        _mode: &str,
+    ) -> Result<std::collections::HashMap<String, String>, AppError> {
+        Err(AppError::Unsupported(
+            "backend does not support display preferences".into(),
+        ))
+    }
+
+    // ------------------------------------------------------------------
+    // IPC 摄像头（ONVIF / RTSP / GB/T 28181）。
+    // 默认不支持；真实中枢（dwelld）覆盖实现，测试替身无需关心。
+    // ------------------------------------------------------------------
+
+    /// 已接入的摄像头列表（不含密码）。
+    async fn cameras(&self) -> Result<Vec<CameraInfo>, CameraError> {
+        Ok(Vec::new())
+    }
+
+    /// 新增或更新一台摄像头并立即探测。探测失败不报错，原因写入 `CameraInfo.last_error`。
+    async fn add_camera(&self, _cfg: CameraConfig) -> Result<CameraInfo, CameraError> {
+        Err(CameraError::Unsupported("backend does not support cameras".into()))
+    }
+
+    /// 删除摄像头；不存在时返回 `NotFound`。
+    async fn remove_camera(&self, _id: &str) -> Result<(), CameraError> {
+        Err(CameraError::Unsupported("backend does not support cameras".into()))
+    }
+
+    /// 重新探测一台摄像头。
+    async fn refresh_camera(&self, _id: &str) -> Result<CameraInfo, CameraError> {
+        Err(CameraError::Unsupported("backend does not support cameras".into()))
+    }
+
+    /// ONVIF WS-Discovery 局域网发现。
+    async fn discover_cameras(&self, _timeout_ms: u64) -> Result<Vec<DiscoveredCamera>, CameraError> {
+        Err(CameraError::Unsupported("backend does not support cameras".into()))
+    }
+
+    /// 抓一张图（JPEG/PNG 原始字节 + 内容类型）。
+    async fn camera_snapshot(&self, _id: &str) -> Result<(String, Vec<u8>), CameraError> {
+        Err(CameraError::Unsupported("backend does not support cameras".into()))
+    }
+
+    /// 云台控制（仅 ONVIF）。
+    async fn camera_ptz(&self, _id: &str, _cmd: PtzCommand) -> Result<(), CameraError> {
+        Err(CameraError::Unsupported("backend does not support cameras".into()))
+    }
+
+    /// 订阅实时预览（H.264 → fMP4）。`channel` 指定多通道设备（NVR / 三目摄像头）或国标通道，`None` 用主码流。
+    async fn camera_live(&self, _id: &str, _channel: Option<&str>) -> Result<LiveSubscription, CameraError> {
+        Err(CameraError::Unsupported("backend does not support cameras".into()))
+    }
+
+    /// 内置国标 SIP 平台信息（未配置国标摄像头时为 `None`）。
+    async fn camera_gb_info(&self) -> Result<Option<GbPlatformInfo>, CameraError> {
+        Ok(None)
+    }
+
+    /// 云台预置位列表（仅 ONVIF PTZ 摄像头）。
+    async fn camera_presets(&self, _id: &str) -> Result<Vec<PtzPreset>, CameraError> {
+        Err(CameraError::Unsupported("backend does not support cameras".into()))
+    }
+
+    /// 把摄像头当前朝向存为预置位。
+    async fn camera_save_preset(&self, _id: &str, _name: &str) -> Result<PtzPreset, CameraError> {
+        Err(CameraError::Unsupported("backend does not support cameras".into()))
+    }
+
+    /// 转到指定预置位。
+    async fn camera_goto_preset(&self, _id: &str, _token: &str) -> Result<(), CameraError> {
+        Err(CameraError::Unsupported("backend does not support cameras".into()))
+    }
+
+    /// 删除预置位。
+    async fn camera_delete_preset(&self, _id: &str, _token: &str) -> Result<(), CameraError> {
+        Err(CameraError::Unsupported("backend does not support cameras".into()))
+    }
+
+    /// 开始 / 停止本地录像（H.264 直存 fMP4，其它编码在装有 ffmpeg 时转码）。
+    async fn camera_set_recording(
+        &self,
+        _id: &str,
+        _on: bool,
+        _channel: Option<&str>,
+    ) -> Result<CameraInfo, CameraError> {
+        Err(CameraError::Unsupported("backend does not support cameras".into()))
+    }
+
+    /// 某台摄像头的录像片段（新→旧）。
+    async fn camera_recordings(&self, _id: &str) -> Result<Vec<RecordingSegment>, CameraError> {
+        Err(CameraError::Unsupported("backend does not support cameras".into()))
+    }
+
+    /// 读取一个录像片段的完整字节。
+    async fn camera_recording_file(&self, _id: &str, _segment_id: &str) -> Result<Vec<u8>, CameraError> {
+        Err(CameraError::Unsupported("backend does not support cameras".into()))
+    }
+
+    /// 开始一路语音对讲（ONVIF backchannel，G.711 μ-law 8kHz）。
+    async fn camera_start_talk(&self, _id: &str) -> Result<TalkSession, CameraError> {
+        Err(CameraError::Unsupported("backend does not support cameras".into()))
+    }
+
+    /// 摄像头主动事件（移动侦测等）。不支持事件的后端返回 `None`。
+    fn camera_subscribe_events(&self) -> Option<broadcast::Receiver<CameraEvent>> {
+        None
+    }
+}

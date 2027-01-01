@@ -1,0 +1,23 @@
+# 本地工具链与缓存（体积大、可重建）
+.toolchain/
+.cache/
+node_modules/
+
+# Rust 构建产物
+hub/target/
+**/*.rs.bk
+
+# 生成的截图与临时文件
+shots/
+*.log
+.DS_Store
+
+# 真机配置与凭证（绝不入库）
+hub/hub.json
+hub/hub.*.json
+hub/secrets/
+hub/data/
+hub/data-real/
+
+# 运行期 PID 与日志
+.run/

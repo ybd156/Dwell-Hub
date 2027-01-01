@@ -1,0 +1,200 @@
+# 栖居 Dwell-Hub · 多生态智能家居
+
+一套**本地优先、跨生态**的全屋智能方案：一个跑在家庭小主机上的 Rust 中枢 `dwelld`，把米家、美的、格力的设备与 ONVIF / RTSP / GB/T 28181 摄像头收进同一套物模型，通过局域网 REST + WebSocket 提供给三端自适应前端。开关灯、调空调的链路不经过任何云。
+
+- 英文名 **Dwell-Hub**，中文名 **栖居**；crate 统一 `dwell-*`，守护进程 `dwelld`，环境变量 `DWELL_*`。
+- 前端只以**实时模式**运行：设备、场景、自动化、安防、消息全部来自中枢；页面不内置演示数据，未连接中枢时只显示连接引导并每 10 秒重试。
+
+---
+
+## 1. 能力总览
+
+### 设备接入（局域网直连为主）
+
+| 生态 | 实现 | 说明 |
+|---|---|---|
+| 小米米家 | MIPS TLV + mTLS MQTT 5 + mDNS + `proxy/*` | 需要小米中枢网关；仅支持挂在该中枢下的设备 |
+| 美的美居 | M-Smart v3：TCP 8370 握手、AES-256-CBC、5a5a 包 | 支持空调 AC、电热水器 E2、燃气热水器 E3；TLS 新固件报 `Unsupported` |
+| 格力+ | UDP 7000：V1 AES-ECB / V2 AES-GCM，轮询 + 控制 | 运行时可用通用密钥 `bind` 获取 key；新固件仅云 MQTT 时本地不可控 |
+| IPC 摄像头 | `dwell-camera`：ONVIF / RTSP / GB/T 28181 | 见下方摄像头小节 |
+
+### 账号绑定（App 内「我的 → 账号绑定」）
+
+- **小米米家**：官方 OAuth 授权（内置与 Home Assistant `xiaomi_home` 相同的公共客户端，可用 `DWELL_XIAOMI_*` 覆盖）→ 云端签发 Ed25519 客户端证书 → 挂载 mTLS 适配器；后台自动续期并轮换令牌/证书。
+- **格力+ / 美的美居**：云登录只用于拉取设备列表与本地控制密钥；绑定后自动做局域网发现（WSL NAT 下经 Windows 宿主 `powershell.exe` 定向广播 + `/24` 单播探测）。默认不保存密码，勾选自动续期才把密码加密写入 vault。
+- **凭据安全**：SQLite 中的凭证使用 XChaCha20-Poly1305 静态加密，主密钥来自 `DWELL_MASTER_KEY`（64 位十六进制）或 `<data_dir>/master.key`（0600）。密钥与数据库同机存放，只防「只拿到数据库文件」的场景。
+
+### 家庭中枢应用层
+
+- **统一物模型与设备影子**：设备状态、在线状态、能力清单；REST + WebSocket 实时推送（`state_changed` / `online_changed` / `device_upserted` / `device_removed` / `command_ack` / `app_changed`）。
+- **场景**：按动作顺序逐设备下发，返回真实回执统计，未接入或离线设备记为 `skipped`。
+- **自动化**：「当…且…就…」规则，本地定时（10 秒检查、5 分钟补触发宽限）与传感器上升沿触发，支持生效时段；执行记录落库。
+- **安防与消息**：在家 / 外出 / 撤防三态持久化；门磁、烟感、燃气、水浸告警与设备离线/恢复、自动化执行都会生成消息（最多保留最近 200 条）。
+
+### 摄像头（`dwell-camera`）
+
+- **ONVIF**：WS-Discovery、设备信息、媒体配置、取流/抓图地址、云台方向与变倍、预置位增删转、PullPoint 移动侦测事件。
+- **RTSP**：TCP 交织、Basic/Digest 鉴权、RFC 6184 H.264 解包（单 NAL / STAP-A / FU-A）、PCMU 音频回传通道（对讲）。
+- **GB/T 28181（平台侧）**：内置 SIP 服务（UDP 5060），处理 REGISTER 摘要鉴权、MESSAGE（Keepalive / Catalog / DeviceInfo / Alarm）、INVITE 点播与 BYE，PS/RTP 解复用 H.264。
+- **实时预览**：H.264 直接转封装为 fMP4 供浏览器 MSE 播放；H.265 在主机装有 ffmpeg（`DWELL_FFMPEG` 或 `PATH`，需带 libx264）时自动转码。
+- **录像与回放**：60 秒分段 fMP4 写入 `<data-dir>/recordings/<id>/`，索引 `index.json`，重启后可回放下载；**未做**容量上限与自动清理。
+- **语音对讲**：浏览器采集麦克风 → 8 kHz G.711 μ-law → WebSocket → RTSP 回传通道（仅 PCMU）。
+- **移动侦测**：ONVIF PullPoint 与国标 Alarm 通知，按摄像头 10 秒节流生成安防消息并推送前端。
+
+### 前端（手机 / 平板 / 电脑三端自适应）
+
+- 首页、房间、设备列表、设备详情（灯光 / 空调 / 热水器 / 窗帘 / 插座 / 开关 / 传感器 / 摄像头）、智能（场景与自动化）、安防、能源、消息中心、我的、家庭管理、生态接入、账号绑定、添加设备、摄像头实时页。
+- 摄像头实时页：实时画面、云台、预置位、多通道切换、录像列表与回放、按住说话对讲、重新探测。
+- 能源页如实显示「用电计量尚未接入」，不展示示例数字；NVR 整机、多成员权限、录像按时间段检索尚未接入。
+
+---
+
+## 2. 架构
+
+```
+ 浏览器（手机 / 平板 / 电脑，三端自适应，仅实时模式）
+        │  HTTP REST /api/v1/*      WebSocket /api/v1/ws
+        ▼
+┌──────────────────────────── dwelld ────────────────────────────┐
+│  dwell-api    axum 路由 / WS 广播 / 静态托管（无认证，仅可信局域网）│
+│  dwelld::Hub  设备影子 ← 事件泵 ← 适配器      命令 → 适配器        │
+│               └─ 持久化：dwell-store（SQLite WAL + 凭证加密）      │
+│  dwell-xiaomi  MIPS TLV + mTLS MQTT5 + mDNS + proxy/*           │
+│  dwell-midea   M-Smart v3：8370 握手 / AES-256-CBC / 5a5a 包     │
+│  dwell-gree    UDP 7000：V1 AES-ECB / V2 AES-GCM，轮询 + 命令     │
+│  dwell-account 小米 OAuth / 格力+ / 美的美居云登录与密钥拉取        │
+│  dwell-camera  ONVIF / RTSP / GB28181 / fMP4 转封装 / 录像 / 对讲  │
+│  dwell-sim     回环模拟网关（仅 --sim；用真实协议栈连它）           │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+## 3. 快速开始
+
+```bash
+cd hub && source ./env.sh            # 加载本地工具链（rustc/cargo 1.101 + conda gcc）
+cargo build -p dwelld --offline
+
+# 模拟家居（6 台模拟设备：米家台灯/灯控/门窗、美的空调/热水器、格力空调）
+./target/debug/dwelld --sim
+# 浏览器打开 http://localhost:8787/
+```
+
+- 默认监听 `127.0.0.1:8787`；`--bind 0.0.0.0:8787` 可让局域网访问，但**接口无认证、无 TLS，只应在可信局域网使用**。
+- `--sim` 时 `/api/v1/health` 返回 `simulated:true`，页面标注「模拟中枢 · 非真机」。
+- Windows 可双击 `start-hub.cmd`（默认通过 WSL 发行版 `Ubuntu` 的 `/root/dwell-hub/scripts/serve-sim.sh` 启动，可用环境变量 `DWELL_HUB` 覆盖路径）。
+
+### 真机模式
+
+```bash
+# 1) 生成配置模板 hub/hub.json（0600，已被 .gitignore 忽略）
+node hub/scripts/real-doctor.mjs --init
+# 2) 按 docs/真机接入清单.md 填写；离线校验字段/证书
+node hub/scripts/real-doctor.mjs --no-network
+# 3) 带网络探测（证书链、mTLS、TCP 可达性、端口占用）
+node hub/scripts/real-doctor.mjs
+# 4) 启动
+cd hub && ./target/release/dwelld --config hub.json
+```
+
+- 数据目录（`--data-dir` 或配置 `data_dir`，默认 `./data`）：`dwell.db` 与 `master.key`（0600）。**备份/迁移时两者一起带走**。
+- 只配置哪个生态就只启动哪个适配器；某个生态初始化失败只记 `warn` 并跳过。推荐直接在网页「我的 → 账号绑定」里绑定小米米家 / 格力+ / 美的美居，无需手写密钥。
+- 摄像头无需写进 `hub.json`，在「安防 → 添加摄像头」或 `POST /api/v1/cameras` 添加，配置存中枢本地。
+- 常见环境变量：`DWELL_MASTER_KEY`、`DWELL_FFMPEG`、`DWELL_STATIC_DIR`、`DWELL_BIND`、`DWELL_ROOT`、`DWELL_XIAOMI_*`、`DWELL_GREE_API_BASE`、`DWELL_ACCOUNT_RENEW_TICK_SECS`。
+
+## 4. 接口速览
+
+统一前缀 `/api/v1`，JSON。完整说明见 [`hub/README.md`](hub/README.md)。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/health` · `/snapshot` · `/devices` · `/devices/{id}` | 健康检查、全量快照、设备列表、单台设备 |
+| GET | `/adapters` | 各生态适配器连接状态 |
+| POST | `/devices/{id}/commands` | 下发能力命令，同步返回 `Ack` |
+| WS | `/ws` | 首帧 `snapshot`，随后推送 `RegistryEvent`，慢消费者收到 `resync` |
+| GET / PUT / DELETE | `/app`、`/app/scenes/{id}`、`/app/automations/{id}`、`/app/security`、`/app/messages` | 场景、自动化、安防模式、消息已读/清空 |
+| GET / POST / DELETE | `/accounts`、`/accounts/{ecosystem}/bind`、`/accounts/xiaomi/oauth/start\|complete`、`/accounts/{ecosystem}/renew` | 账号绑定与续期 |
+| GET / POST / DELETE | `/cameras`、`/cameras/{id}`、`/cameras/{id}/refresh`、`/cameras/discover`、`/cameras/gb` | 摄像头管理与发现 |
+| GET / POST | `/cameras/{id}/snapshot`、`/ptz`、`/presets`、`/presets/{token}/goto`、`/recording`、`/recordings`、`/recordings/{segment}/file` | 抓图、云台、预置位、录像与回放 |
+| GET / WS | `/cameras/{id}/live?channel=…`、`/cameras/{id}/talk` | fMP4 实时预览、G.711 μ-law 语音对讲 |
+
+应用层校验失败返回 `422`，不存在返回 `404`，摄像头不支持的操作返回 `501`，连接/鉴权/协议失败返回 `502`。
+
+## 5. 目录结构
+
+```
+index.html                  前端入口（由 dwelld 托管在 /）
+assets/css/                 tokens / app / responsive：暖白底 + 松绿主色，三端断点
+assets/js/
+  data.js                   状态层：生态、类型、房间预设与动作（不含演示数据）
+  bridge.js                 中枢桥接：健康探测、快照/WS 同步、命令队列、离线状态
+  views-core.js             首页、房间、设备列表、设备详情
+  views-more.js             安防、能源、消息、我的、家庭、生态、账号绑定、添加设备
+  cameras-live.js           摄像头实时页：MSE 预览、云台、预置位、录像回放、对讲
+  app.js                    路由、渲染、事件委托、弹层/toast
+hub/
+  Cargo.toml                workspace（10 个 crate）
+  crates/
+    dwell-core              统一物模型、Adapter 契约、DeviceRegistry、应用层模型
+    dwell-store             SQLite WAL 持久化 + XChaCha20-Poly1305 凭证 vault
+    dwell-xiaomi            小米中枢 MIPS 协议与适配器
+    dwell-midea             美的 M-Smart v3 协议与适配器
+    dwell-gree              格力 UDP V1/V2 协议与适配器
+    dwell-account           小米 OAuth / 格力+ / 美的美居云账号与密钥拉取
+    dwell-camera            ONVIF / RTSP / GB/T 28181 / fMP4 / 录像 / 对讲
+    dwell-api               REST + WS + 静态托管（HubBackend trait）
+    dwell-sim               回环模拟网关
+    dwelld                  守护进程：CLI、装配、持久化、调度、优雅退出
+  scripts/                  real-doctor.mjs、e2e-sim.mjs、serve-sim.sh
+  README.md                 中枢 API、账号绑定、摄像头、已知缺口、风险清单
+docs/
+  服务端设计.md             服务端边界、数据模型、接口设计
+  真机接入清单.md           真机接入步骤与验收顺序
+  rust团队.md               团队分工与契约
+tools/                      前端冒烟/交互回归/宽屏巡检/截图脚本（访问运行中的中枢）
+```
+
+## 6. 验证
+
+```bash
+cd hub && source ./env.sh
+cargo test --workspace --offline          # 309 passed, 0 failed, 2 ignored
+cargo clippy --workspace --all-targets -- -D warnings
+cargo build --release -p dwelld
+
+# 端到端（模拟家居，需先构建 release 或指定二进制路径）
+node scripts/e2e-sim.mjs target/release/dwelld
+```
+
+前端检查脚本默认访问 `http://127.0.0.1:8787/index.html`（可用 `DWELL_URL` 覆盖），需先启动中枢：
+
+```bash
+node tools/smoke.mjs      # 全路由：JS 异常、横向溢出、缺失图标
+node tools/interact.mjs   # 真实触摸交互回归
+node tools/audit.mjs      # 模板用到但 CSS 未定义的 class
+node tools/wide.mjs       # 宽屏巡检
+```
+
+## 7. 已知边界
+
+- **无认证、无 TLS、无账号体系**：只适合可信局域网；远程访问请用 Tailscale/WireGuard，不要把 8787 直接映射公网。
+- **能源计量未接入**：只有热水器上报 `power_w`，没有真实电量统计，能源页如实显示未接入。
+- **摄像头未经真实 IPC 硬件验证**：协议栈由单元/集成测试与回环覆盖；厂商 ONVIF 方言、H.265 转码延迟、RTSP 回传通道兼容性、国标注册网络可达性待真机核对。NVR 整机、按时间段检索录像、国标语音广播未接入。
+- **账号验证范围**：小米 OAuth / 证书签发 / mTLS / 设备同步与属性读取已在真实账号与真中枢验证；美的云登录、密钥拉取、局域网发现与部分设备连接已验证；格力云登录与设备列表已验证，真机控制仍待验证。自动续期到期轮换与长期稳定性待观察。
+- **适配器离线测试主要基于回环模拟网关**：模拟网关通过 ≠ 全型号真机验证通过；各 crate README 有逐条 `UNVERIFIED` 清单。
+- **只实现三生态**：不含涂鸦、水星私有云协议、ESP32 自研设备；不含推送；米家不支持蓝牙单点、红外、虚拟设备与多模网关路径；格力不做云 MQTT/红外；美的定时器等未做。
+- **自动化**：触发器只有定时与传感器属性比较，不支持安防模式变化、地理围栏、延时/多条件组合；进程关闭期间错过的规则不会补跑。
+- **前端**：多成员权限、邀请、添加设备虚拟配网等仍是原型交互；页面不提供离线演示模式。
+
+## 8. 相关文档
+
+- [`hub/README.md`](hub/README.md)：中枢 REST/WS 接口、账号绑定、摄像头能力与限制、验证数据、风险清单
+- [`docs/真机接入清单.md`](docs/真机接入清单.md)：体检工具、三生态与摄像头接入步骤、验收顺序
+- [`docs/服务端设计.md`](docs/服务端设计.md)：服务端边界、数据模型、接口设计提案
+- [`docs/rust团队.md`](docs/rust团队.md)：模块分工与契约
+- 各协议 crate 的 `README.md`：协议出处、能力映射、`UNVERIFIED` 清单
+
+## 9. 命名与兼容
+
+- 中文名「栖居」，英文名 **Dwell-Hub**；crate `dwell-*`，守护进程 `dwelld`，数据库 `dwell.db`，环境变量 `DWELL_*`。
+- 凭证 vault 的 AAD 前缀已改为 `dwell-store:secret:v1:`；旧版本写入的密文解密时会回退到旧前缀 `qiju-store:secret:v1:`，无需迁移数据即可继续读取。
+- 旧环境变量 `QIJU_*` 不再读取，请改用 `DWELL_*`。

@@ -1,0 +1,1118 @@
+/* 栖居 Dwell-Hub — 应用层：路由 / 状态渲染 / 事件委托 / 手势 / 弹层 */
+(function () {
+  'use strict';
+  var QJ = window.QJ, QJV = window.QJV, QJS = window.QJS;
+  /* 图标雪碧图：icons.js 只提供符号字符串，这里注入到 DOM 供 <use href="#i-xxx"> 引用 */
+  (function mountSprite() {
+    var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('id', 'icon-sprite');
+    svg.style.cssText = 'position:absolute;width:0;height:0;overflow:hidden';
+    svg.innerHTML = window.QJ_ICONS || '';
+    document.body.insertBefore(svg, document.body.firstChild);
+  })();
+
+  var app = document.getElementById('app'), view = document.getElementById('view'), tabbar = document.getElementById('tabbar'), sidebar = document.getElementById('sidebar');
+  var sheetRoot = document.getElementById('sheet-root'), toastRoot = document.getElementById('toast-root');
+
+  var TABS = [['home', 'home', '首页'], ['smart', 'sparkles', '智能'], ['security', 'shield-check', '安防'], ['energy', 'bolt', '能源'], ['me', 'user', '我的']];
+  var TAB_OF = { home: 1, smart: 1, security: 1, energy: 1, me: 1 };
+  var ROUTES = ['home', 'room', 'devices', 'device', 'camera', 'smart', 'security', 'energy', 'messages', 'me', 'family', 'ecosystems', 'accounts', 'add'];
+
+  var current = { name: '', param: '', hash: '' };
+  var stack = [], pending = 'push';
+  var scrollMem = {};
+  var scanTimer = null, pairTimer = null;
+
+  /* ---------------- 状态栏 ---------------- */
+  function tick() {
+    var el = document.getElementById('sb-time');
+    if (el) el.textContent = QJ.nowParts().time;
+  }
+  tick();
+  setInterval(tick, 10000);
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (m) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m];
+    });
+  }
+
+  /* ---------------- 轻提示 ---------------- */
+  var toastTimer = null;
+  function toast(msg, warn) {
+    clearTimeout(toastTimer);
+    toastRoot.innerHTML = '<div class="toast' + (warn ? ' warn' : '') + '">' + QJ.ic(warn ? 'alert-triangle' : 'circle-check') + '<span>' + msg + '</span></div>';
+    var el = toastRoot.firstChild;
+    toastTimer = setTimeout(function () {
+      el.classList.add('out');
+      setTimeout(function () { if (el.parentNode === toastRoot) toastRoot.removeChild(el); }, 250);
+    }, 2300);
+  }
+
+  /* ---------------- 底部弹层 ---------------- */
+  var sheetTimer = null, sheetKind = '';
+  function openSheet(html, kind) {
+    clearTimeout(sheetTimer);
+    sheetKind = kind || '';
+    sheetRoot.innerHTML = '<div class="sheet-backdrop" data-act="close-sheet"></div><div class="sheet" role="dialog" aria-modal="true"><div class="sheet-grab"></div>' + html + '</div>';
+    void sheetRoot.offsetWidth;
+    sheetRoot.classList.add('open');
+  }
+  function closeSheet() {
+    sheetRoot.classList.remove('open');
+    clearTimeout(sheetTimer);
+    sheetTimer = setTimeout(function () { sheetRoot.innerHTML = ''; sheetKind = ''; }, 380);
+  }
+  function tile(t, icon) { return '<div class="icon-tile" style="--tb:' + t.bg + ';--tc:' + t.color + '">' + QJ.ic(icon) + '</div>'; }
+
+  function autoSheet() {
+    return '<h3>新建自动化</h3><p class="sheet-sub">选一个模板，创建后立即启用，并在家庭中枢本地运行。</p>'
+      + QJV.AUTO_TPL.filter(function (t) { return !(QJ.live && QJ.live.mode === 'live') || (QJ.live.supportsTemplate && QJ.live.supportsTemplate(t.key)); }).map(function (t) {
+        return '<button class="sheet-opt" data-act="auto-pick" data-tpl="' + t.key + '">' + tile(t, t.icon) + '<div><b>' + t.name + '</b><span>' + t.desc + '</span></div>' + QJ.ic('plus', 'chev') + '</button>';
+      }).join('');
+  }
+  function ecoSheet() {
+    if (liveNow()) {
+      var liveDefs = [
+        { key: 'xiaomi', name: '小米米家', short: '米', color: '#FF6A1A', sub: '小米账号 OAuth 授权 · 真实设备同步' },
+        { key: 'gree', name: '格力+', short: '格', color: '#1E88C7', sub: '格力+ 账号登录 · 局域网控制' },
+        { key: 'midea', name: '美的美居', short: '美', color: '#2E7BF6', sub: '美的美居账号登录 · 局域网控制' }
+      ];
+      return '<h3>绑定生态账号</h3><p class="sheet-sub">真机模式只列出已接入的真实生态，绑定后由家庭中枢同步设备。</p>'
+        + liveDefs.map(function (d) {
+          return '<button class="sheet-opt" data-act="eco-pick" data-eco="' + d.key + '"><div class="eco-logo" style="--ec:' + d.color + '">' + d.short + '</div><div><b>' + d.name + '</b><span>' + d.sub + '</span></div>' + QJ.ic('chev') + '</button>';
+        }).join('');
+    }
+    return '<h3>添加生态平台</h3><p class="sheet-sub">通过官方 OAuth 授权后，该平台下的设备会自动同步到栖居，并映射为统一的物模型。</p>'
+      + QJ.ECO_ORDER.map(function (k) {
+        var e = QJ.eco(k);
+        return '<button class="sheet-opt" data-act="eco-pick" data-eco="' + k + '"><div class="eco-logo" style="--ec:' + e.color + '">' + e.short + '</div><div><b>' + e.name + '</b><span>' + e.mode + ' · ' + e.detail + '</span></div>' + QJ.ic('plus', 'chev') + '</button>';
+      }).join('');
+  }
+  function liveNow() { return !!(QJ.live && QJ.live.mode === 'live'); }
+  function connectedEcos() { return QJ.ECO_ORDER.filter(function (k) { return QJ.store.ecos[k] && QJ.store.ecos[k].connected; }).length; }
+  function settingsSheet() {
+    var st = QJS.settings;
+    function row(label, key) {
+      return '<div class="sheet-row"><span>' + label + '</span><button class="sw ' + (st[key] ? 'on' : '') + '" data-act="toggle-setting" data-key="' + key + '" aria-label="' + label + '" aria-pressed="' + (!!st[key]) + '"></button></div>';
+    }
+    var val = 'color:var(--muted);font-weight:500;font-size:12.5px';
+    return '<h3>通用设置</h3><p class="sheet-sub">偏好设置仅保存在这台手机上，不会上传云端。</p>'
+      + row('消息推送', 'notify') + row('夜间免打扰（22:00–07:00）', 'dnd')
+      + '<div class="sheet-row"><span>数据同步</span><span style="' + val + '">' + (QJ.live && QJ.live.mode === 'live' ? 'WebSocket 实时推送' : '每 5 秒 · 已开启') + '</span></div>'
+      + '<div class="sheet-row"><span>外观</span><span style="' + val + '">暖白 · 跟随系统</span></div>'
+      + '<div class="sheet-row"><span>版本</span><span style="' + val + '">' + (liveNow() ? '栖居 v' + (QJ.live.version || '0.1.0') + ' · 真机模式' : '栖居 v2.4.0 (2412) · 演示模式') + '</span></div>'
+      + '<button class="btn soft" style="margin-top:14px" data-act="close-sheet">完成</button>';
+  }
+  function aboutSheet() {
+    var val = 'color:var(--muted);font-weight:500;font-size:12.5px';
+    var liveEcos = QJ.ECO_ORDER.filter(function (k) { return QJ.store.ecos[k] && QJ.store.ecos[k].connected; }).map(function (k) { return QJ.eco(k).name; }).join(' · ') || '暂未连接';
+    return '<h3>关于栖居</h3><p class="sheet-sub">栖居是一套「本地优先」的全屋智能系统：设备控制与自动化在家庭中枢内完成，云端只负责远程访问与生态授权。</p>'
+      + '<div class="sheet-row"><span>应用版本</span><span style="' + val + '">' + (liveNow() ? 'v' + (QJ.live.version || '0.1.0') + ' · 真机模式' : 'v2.4.0 · 演示模式') + '</span></div>'
+      + '<div class="sheet-row"><span>家庭中枢固件</span><span style="' + val + '">' + (liveNow() ? 'dwelld ' + (QJ.live.version || '—') + (QJ.live.simulated ? ' · 模拟后端（非真机）' : ' · 真机模式') : (QJ.live && QJ.live.mode === 'demo' ? '未连接 · 演示模式' : '正在探测…')) + '</span></div>'
+      + '<div class="sheet-row"><span>' + (liveNow() ? '已连通生态' : '支持协议') + '</span><span style="' + val + '">' + (liveNow() ? liveEcos : 'Matter · Zigbee 3.0 · Thread · Wi-Fi · BLE Mesh') + '</span></div>'
+      + '<div class="sheet-row"><span>已纳管设备</span><span style="' + val + '">' + QJ.store.devices.length + ' 台 · ' + (liveNow() ? connectedEcos() : QJ.ECO_ORDER.length) + ' 个生态</span></div>'
+      + '<div class="sheet-row"><span>数据存储</span><span style="' + val + '">' + (liveNow() ? (QJ.live.simulated ? '模拟中枢内存态（重启即清空）' : '家庭中枢 SQLite（本地持久化）') : '本地优先 · 端到端加密') + '</span></div>'
+      + '<button class="btn soft" style="margin-top:14px" data-act="close-sheet">关闭</button>';
+  }
+  function inviteSheet() {
+    if (liveNow()) {
+      return '<h3>邀请家人加入</h3><p class="sheet-sub">真机模式目前只有本机管理员一个账户，尚未接入多成员账户与邀请码功能。</p>'
+        + '<button class="btn soft" data-act="close-sheet">知道了</button>';
+    }
+    return '<h3>邀请家人加入</h3><p class="sheet-sub">把邀请码发给家人，在「我的 → 家庭管理」中输入即可加入当前家庭。邀请码 24 小时内有效。</p>'
+      + '<div class="code-box"><span>家庭邀请码</span><b>QJ-7K2M-9F3A</b></div>'
+      + '<button class="btn" data-act="copy-code">' + QJ.ic('copy') + '复制邀请码</button>'
+      + '<button class="btn ghost" data-act="close-sheet">关闭</button>';
+  }
+
+  /* ---------------- 路由与渲染 ---------------- */
+  function parse() {
+    var h = location.hash || '#/home';
+    var m = h.match(/^#\/([a-z]+)(?:\/([^?]+))?/);
+    var name = m ? m[1] : 'home', param = m && m[2] ? decodeURIComponent(m[2]) : '';
+    if (ROUTES.indexOf(name) < 0) { name = 'home'; param = ''; }
+    return { name: name, param: param, hash: '#/' + name + (param ? '/' + param : '') };
+  }
+  function updateTabs() {
+    Array.prototype.forEach.call(document.querySelectorAll('[data-tab]'), function (b) {
+      var on = b.getAttribute('data-tab') === current.name;
+      b.classList.toggle('active', on);
+      if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+    });
+  }
+  function clearTimers() { clearTimeout(scanTimer); scanTimer = null; if (pairTimer) { clearInterval(pairTimer); pairTimer = null; } }
+
+  function paint(keep, resetScroll) {
+    var r = current, fn = QJV[r.name] || QJV.home;
+    /* 未连接家庭中枢：不渲染任何本地演示数据，只显示连接引导；中枢恢复后由 bridge 触发重绘 */
+    if (!liveNow()) {
+      if (QJ.camLive) QJ.camLive.stop();
+      var L0 = QJ.live && QJ.live.status ? QJ.live.status() : { label: '正在连接家庭中枢…', hubSub: '请稍候' };
+      view.innerHTML = '<div class="page no-anim"><div class="empty gate-offline" style="min-height:60vh;justify-content:center">'
+        + QJ.ic('server-2') + '<b>' + QJ.esc(L0.label || '未连接家庭中枢') + '</b>'
+        + '<span>' + QJ.esc(L0.hubSub || '') + '</span>'
+        + '<span>请先启动家庭中枢 dwelld，再通过 http://localhost:8787/ 打开本页面。页面每 10 秒自动重试连接，不显示任何本地演示数据。</span>'
+        + '</div></div>';
+      tabbar.style.display = 'none';
+      app.classList.remove('has-tabs');
+      return;
+    }
+    /* 实时摄像头页：正在播放时，中枢推送触发的重绘不能重建 DOM，否则视频流会被打断 */
+    if (QJ.camLive) {
+      if (keep && r.name === 'camera' && QJ.camLive.keepView(r.param)) return;
+      QJ.camLive.stop();
+    }
+    var html;
+    if (r.name === 'camera') {
+      /* 真机走实时预览页；演示模式没有这个路由入口，兜底按设备详情渲染 */
+      var camDev = QJ.getDevice(r.param);
+      html = (liveNow() && QJ.camLive) ? QJ.camLive.view(r.param)
+        : (QJV.camera && camDev ? QJV.camera(camDev) : '<div class="empty">' + QJ.ic('device-cctv') + '<b>没有找到这个摄像头</b><span>它可能已被移除</span></div>');
+    } else {
+      html = (r.name === 'room' || r.name === 'device') ? fn(r.param) : fn();
+    }
+    var st = keep ? view.scrollTop : (scrollMem[r.hash] || 0);
+    view.innerHTML = '<div class="page' + (keep ? ' no-anim' : '') + '">' + html + '</div>';
+    /* 三端适配钩子：当前路由 / 设备类型挂到 #app 上，responsive.css 据此切换布局 */
+    Array.prototype.slice.call(app.classList).forEach(function (c) {
+      if (c.indexOf('route-') === 0 || c.indexOf('type-') === 0) app.classList.remove(c);
+    });
+    app.classList.add('route-' + r.name);
+    if (r.name === 'device') {
+      var dev = QJ.getDevice(r.param);
+      if (dev) app.classList.add('type-' + dev.type);
+    }
+    if (r.name === 'camera') app.classList.add('type-camera');
+    var isTab = !!TAB_OF[r.name];
+    tabbar.style.display = isTab ? 'flex' : 'none';
+    app.classList.toggle('has-tabs', isTab);
+    updateTabs();
+    view.scrollTop = (keep && !resetScroll) ? st : 0;
+    afterRender();
+  }
+  function renderRoute() {
+    var r = parse();
+    if (current.hash && current.hash !== r.hash) {
+      scrollMem[current.hash] = view.scrollTop;
+      if (pending === 'push') stack.push(current.hash);
+    }
+    pending = 'push';
+    var changed = current.hash !== r.hash;
+    current = r;
+    clearTimers();
+    paint(false);
+    if (changed) view.scrollTop = scrollMem[r.hash] || 0;
+    if (r.name === 'add' && QJS.addFlow) {
+      if (QJS.addFlow.step === 'found' && !QJS.addFlow.scanned) scheduleScan();
+      if (QJS.addFlow.step === 'pair') runPair();
+    }
+  }
+  function go(hash) {
+    if (location.hash === hash) { scrollMem[hash] = 0; renderRoute(); return; }
+    pending = 'push';
+    location.hash = hash;
+  }
+  function goBack() {
+    if (stack.length) {
+      var prev = stack.pop();
+      if (location.hash === prev) { renderRoute(); return; }
+      pending = 'back';
+      location.hash = prev;
+    } else {
+      go('#/home');
+    }
+  }
+  window.addEventListener('hashchange', renderRoute);
+
+  /* ---------------- 渲染后绑定 ---------------- */
+  function afterRender() {
+    var r = current;
+    if (r.name === 'camera') { if (QJ.camLive) QJ.camLive.open(r.param); return; }
+    if (r.name !== 'device') return;
+    var d = QJ.getDevice(r.param);
+    if (!d) return;
+    if (d.type === 'light') { bindDial(d); bindCt(d); }
+    if (d.type === 'curtain') bindCurtain(d);
+    if (d.type === 'water_heater') bindHeater(d);
+  }
+
+  function bindHeater(d) {
+    var r = document.getElementById('wh-range');
+    if (!r) return;
+    var C = 2 * Math.PI * 104, lo = 30, hi = 75;
+    var hero = document.querySelector('.route-device .ac-hero');
+    function sync(v) {
+      v = Math.max(lo, Math.min(hi, Math.round(+v || lo)));
+      d.target = v;
+      var numEl = hero && hero.querySelector('.ac-temp .num'); if (numEl) numEl.textContent = v;
+      var ring = hero && hero.querySelector('.ac-ring svg circle:last-child'); if (ring) ring.setAttribute('stroke-dashoffset', (C * (1 - (v - lo) / (hi - lo))).toFixed(1));
+      var foot = hero && hero.querySelector('.ac-foot');
+      if (foot) {
+        var on = !!d.on, heating = on && d.heating;
+        foot.textContent = '目标水温 ' + v + '°C · ' + (on ? (d.remain_min != null ? '预计还需 ' + d.remain_min + ' 分钟' : (heating ? '加热中' : '已达设定水温，保温中')) : '按电源键开启加热');
+      }
+    }
+    r.addEventListener('input', function () { sync(this.value); });
+    r.addEventListener('change', function () { sync(this.value); QJ.save(); paint(true); });
+  }
+
+  function bindDial(d) {
+    var dial = document.getElementById('dial');
+    if (!dial) return;
+    var hero = document.getElementById('light-hero'), ring = document.getElementById('ring-val'), knob = document.getElementById('ring-knob'), num = document.getElementById('bri-num'), pb = document.getElementById('light-power');
+    var C = 2 * Math.PI * 100, dragging = false;
+    dial.tabIndex = 0;
+    function apply(v) {
+      v = Math.max(1, Math.min(100, Math.round(v)));
+      d.bri = v;
+      if (!d.on) d.on = true;
+      ring.style.strokeDashoffset = (C * (1 - v / 100)).toFixed(1);
+      var ang = (-90 + v * 3.6) * Math.PI / 180;
+      knob.setAttribute('cx', (120 + 100 * Math.cos(ang)).toFixed(1));
+      knob.setAttribute('cy', (120 + 100 * Math.sin(ang)).toFixed(1));
+      num.textContent = v;
+      dial.setAttribute('aria-valuenow', v);
+      if (hero) hero.classList.remove('off');
+      if (pb) { pb.classList.add('on'); pb.setAttribute('aria-pressed', 'true'); }
+    }
+    function fromEvent(e) {
+      var r = dial.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+      var dx = e.clientX - cx, dy = e.clientY - cy;
+      if (Math.abs(dx) < 4 && Math.abs(dy) < 4) return null;
+      var deg = Math.atan2(dy, dx) * 180 / Math.PI;
+      var v = ((deg + 90 + 360) % 360) / 3.6;
+      if (v > 96) v = 100;
+      if (v < 1) v = 1;
+      return v;
+    }
+    dial.addEventListener('pointerdown', function (e) {
+      dragging = true;
+      try { dial.setPointerCapture(e.pointerId); } catch (err) { /* noop */ }
+      var v = fromEvent(e);
+      if (v != null) apply(v);
+      e.preventDefault();
+    });
+    dial.addEventListener('pointermove', function (e) { if (!dragging) return; var v = fromEvent(e); if (v != null) apply(v); });
+    function end() { if (!dragging) return; dragging = false; QJ.save(); }
+    dial.addEventListener('pointerup', end);
+    dial.addEventListener('pointercancel', end);
+    dial.addEventListener('keydown', function (e) {
+      var k = e.key, step = (k === 'ArrowUp' || k === 'ArrowRight') ? 5 : (k === 'ArrowDown' || k === 'ArrowLeft') ? -5 : 0;
+      if (!step) return;
+      e.preventDefault();
+      apply(d.bri + step);
+      QJ.save();
+    });
+  }
+  function bindCt(d) {
+    var ct = document.getElementById('ct-range');
+    if (!ct) return;
+    ct.addEventListener('input', function () {
+      d.ct = +ct.value;
+      if (d.rgb) d.colorMode = 'white';
+      var lab = document.getElementById('ct-val');
+      if (lab) lab.textContent = QJV.lightCtLabel(d);
+      var hero = document.getElementById('light-hero');
+      if (hero) hero.style.setProperty('--lcolor', QJV.lightAccent(d));
+      var cv = document.getElementById('color-val');
+      if (cv) cv.textContent = '白光模式';
+      var sel = view.querySelectorAll('.swatch.sel');
+      Array.prototype.forEach.call(sel, function (s) { s.classList.remove('sel'); });
+      var w = view.querySelector('.swatch.white');
+      if (w) w.classList.add('sel');
+    });
+    ct.addEventListener('change', function () { QJ.save(); });
+  }
+  function bindCurtain(d) {
+    var cr = document.getElementById('curtain-range');
+    if (!cr) return;
+    cr.addEventListener('input', function () {
+      var v = +cr.value;
+      d.pos = v;
+      cr.style.setProperty('--p', v + '%');
+      var w = (50 - v * 0.38).toFixed(1) + '%';
+      var l = document.getElementById('cv-left'), rr = document.getElementById('cv-right');
+      if (l) l.style.width = w;
+      if (rr) rr.style.width = w;
+      var n = document.getElementById('curtain-num'); if (n) n.textContent = v;
+      var s = document.getElementById('curtain-state');
+      if (s) s.textContent = v >= 95 ? '已打开 · 窗帘完全收起' : v <= 5 ? '已关闭 · 窗帘完全合上' : '半开 · 透光通风';
+    });
+    cr.addEventListener('change', function () { QJ.save(); });
+  }
+
+  /* ---------------- 添加设备流程 ---------------- */
+  function scheduleScan() {
+    clearTimeout(scanTimer);
+    scanTimer = setTimeout(function () {
+      var fl = QJS.addFlow;
+      if (fl && fl.step === 'found' && !fl.scanned) {
+        fl.scanned = true;
+        if (current.name === 'add') paint(true);
+      }
+    }, 1900);
+  }
+  function runPair() {
+    if (pairTimer) clearInterval(pairTimer);
+    pairTimer = setInterval(function () {
+      var fl = QJS.addFlow;
+      if (!fl || fl.step !== 'pair') { clearInterval(pairTimer); pairTimer = null; return; }
+      fl.progress = (fl.progress || 0) + 1;
+      if (fl.progress >= 4) {
+        clearInterval(pairTimer); pairTimer = null;
+        fl.step = 'done';
+        fl.name = fl.cand.name;
+        fl.room = 'living';
+        paint(true);
+        view.scrollTop = 0;
+        return;
+      }
+      paint(true);
+    }, 640);
+  }
+  function openLiveBinding(eco) {
+    var map = { mijia: 'xiaomi', xiaomi: 'xiaomi', gree: 'gree', midea: 'midea' };
+    var be = map[eco];
+    if (!be) {
+      var nm = (QJ.eco(eco) || {}).name || eco;
+      toast(nm + (eco === 'scan' ? '：局域网自动发现真机尚未接入，请通过已支持的生态账号绑定设备' : ' 真机接入尚未支持，目前仅支持小米米家、格力+、美的美居'), true);
+      return;
+    }
+    if (!QJS.bind) QJS.bind = { eco: be, account: '', password: '', region: 'cn', addresses: {}, pending: [], result: null, busy: false, error: '', oauthUrl: '', oauthState: '', oauthFlow: '', oauthCode: '', autoRenew: false };
+    if (QJS.bind.eco !== be) { QJS.bind.eco = be; QJS.bind.pending = []; QJS.bind.result = null; QJS.bind.error = ''; QJS.bind.addresses = {}; QJS.bind.password = ''; QJS.bind.oauthUrl = ''; QJS.bind.oauthState = ''; QJS.bind.oauthFlow = ''; QJS.bind.oauthCode = ''; }
+    go('#/accounts');
+  }
+  function startAdd(eco) {
+    clearTimers();
+    if (liveNow()) { openLiveBinding(eco); return; }
+    QJS.addFlow = { eco: eco, step: 'found', scanned: false, progress: 0, cand: null, name: '', room: 'living' };
+    if (location.hash === '#/add') { renderRoute(); } else { go('#/add'); }
+  }
+
+  /* ---------------- 设备所属房间 ---------------- */
+  var ROOM_PRESETS = [
+    { id: 'living', name: '客厅' }, { id: 'master', name: '主卧' }, { id: 'second', name: '次卧' },
+    { id: 'dining', name: '餐厅' }, { id: 'kitchen', name: '厨房' }, { id: 'bath', name: '卫生间' },
+    { id: 'study', name: '书房' }, { id: 'balcony', name: '阳台' }, { id: 'entrance', name: '玄关' }
+  ];
+  function attr(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (m) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]; }); }
+  function roomChoices() {
+    var out = [], seen = {};
+    function add(id, name) {
+      if (!name || seen[name]) return;
+      seen[name] = true; out.push({ id: id || '', name: name });
+    }
+    if (!liveNow()) {
+      QJ.ROOMS.forEach(function (r) { add(r.id, r.name); });
+      return out;
+    }
+    ROOM_PRESETS.forEach(function (r) { add(r.id, r.name); });
+    QJ.ROOMS.forEach(function (r) { if (r.name !== '未分配房间') add(r.id, r.name); });
+    return out;
+  }
+  function roomSheet(d) {
+    var cur = QJ.room(d.room);
+    var curName = cur ? cur.name : '';
+    var opts = roomChoices().map(function (r) {
+      return '<button class="sheet-opt" data-act="room-pick" data-room-id="' + attr(r.id) + '" data-room-name="' + attr(r.name) + '">'
+        + '<div class="icon-tile" style="--tb:var(--pine-soft);--tc:var(--pine)">' + QJ.ic(r.id === 'living' ? 'sofa' : r.id === 'master' || r.id === 'second' ? 'bed' : r.id === 'kitchen' || r.id === 'dining' ? 'chef-hat' : r.id === 'study' ? 'book' : r.id === 'balcony' ? 'plant' : 'home-2') + '</div>'
+        + '<div><b>' + attr(r.name) + '</b><span>' + (r.name === curName ? '当前房间' : '设为所属房间') + '</span></div>'
+        + (r.name === curName ? QJ.ic('circle-check', 'chev') : QJ.ic('chevron-right', 'chev')) + '</button>';
+    }).join('');
+    return '<h3>修改所属房间</h3><p class="sheet-sub">为「' + attr(d.name) + '」选择房间。真机模式下选择会保存在家庭中枢，并覆盖云端返回的房间。</p>' + opts;
+  }
+
+  /* ---------------- 交互动作 ---------------- */
+  function curDevice() { return QJ.getDevice(current.param); }
+  /* 添加摄像头表单：切换协议 / 搜索设备后重绘弹层时，保留已填内容 */
+  var LCAM_FIELDS = ['lcam-name', 'lcam-room', 'lcam-host', 'lcam-port', 'lcam-user', 'lcam-pass', 'lcam-onvif-path', 'lcam-rtsp', 'lcam-snap', 'lcam-gb-id', 'lcam-gb-pass', 'lcam-gb-channel', 'lcam-gb-ip', 'lcam-gb-sip'];
+  function lcamDraft() {
+    var o = {};
+    LCAM_FIELDS.forEach(function (f) { var el = document.getElementById(f); if (el) o[f] = el.value; });
+    return o;
+  }
+  function lcamRestore(o) {
+    Object.keys(o || {}).forEach(function (f) { var el = document.getElementById(f); if (el) el.value = o[f]; });
+  }
+  function handleAct(act, el) {
+    var id = el.getAttribute('data-id'), d = curDevice(), c = QJS.cam, fl = QJS.addFlow;
+
+    switch (act) {
+      /* --- 通用 --- */
+      case 'close-sheet': closeSheet(); break;
+      case 'open-auto-sheet': openSheet(autoSheet(), 'auto'); break;
+      case 'open-eco-sheet': openSheet(ecoSheet(), 'eco'); break;
+      case 'edit-room': {
+        if (!d) break;
+        openSheet(roomSheet(d), 'room');
+        break;
+      }
+      case 'room-pick': {
+        if (!d || QJS.roomBusy) break;
+        var rid = el.getAttribute('data-room-id') || '';
+        var rname = el.getAttribute('data-room-name') || '';
+        if (!rname) break;
+        if (!liveNow()) {
+          if (!QJ.room(rid)) break;
+          d.room = rid; QJ.save(); closeSheet(); toast('已移至「' + rname + '」'); paint(true);
+          break;
+        }
+        QJS.roomBusy = true;
+        QJ.live.setDeviceRoom(d._parent || d.id, rid, rname).then(function (res) {
+          QJS.roomBusy = false;
+          if (res && res.ok) { closeSheet(); toast('已移至「' + rname + '」'); paint(true); }
+          else { toast('修改房间失败：' + ((res && res.message) || '未知错误'), true); }
+        });
+        break;
+      }
+      case 'set-display': {
+        var sid = el.getAttribute('data-id') || (d && d.id);
+        var mode = el.getAttribute('data-mode');
+        if (!sid || !mode) break;
+        if (!liveNow()) { toast('演示模式不支持调整显示方式'); break; }
+        if (QJS.displayBusy) break;
+        QJS.displayBusy = true;
+        QJ.live.setDeviceDisplay(sid, mode).then(function (res) {
+          QJS.displayBusy = false;
+          if (!res || !res.ok) { toast('调整显示方式失败：' + ((res && res.message) || '未知错误'), true); return; }
+          if (mode === 'split') { toast('已拆分为独立设备'); go('#/home'); }
+          else { toast('已合并为一个设备'); go('#/device/' + encodeURIComponent(sid)); }
+        });
+        break;
+      }
+      case 'open-settings': openSheet(settingsSheet(), 'settings'); break;
+      case 'about': openSheet(aboutSheet(), 'about'); break;
+      case 'invite': openSheet(inviteSheet(), 'invite'); break;
+      case 'copy-code': {
+        if (liveNow()) { toast('真机模式尚未接入家庭成员邀请'); break; }
+        var code = 'QJ-7K2M-9F3A';
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(code).then(function () { toast('邀请码已复制'); }, function () { toast('邀请码：' + code); });
+        } else { toast('邀请码：' + code); }
+        break;
+      }
+      case 'toggle-setting': {
+        var key = el.getAttribute('data-key');
+        QJS.settings[key] = !QJS.settings[key];
+        if (current.name === 'me') paint(true);
+        if (sheetRoot.classList.contains('open') && sheetKind === 'settings') openSheet(settingsSheet(), 'settings');
+        break;
+      }
+
+      /* --- 账号续期 --- */
+      case 'renew-account': {
+        var re = el.getAttribute('data-eco');
+        if (!re || QJS.renewing) break;
+        QJS.renewing = re; paint(true);
+        QJ.live.renewAccount(re).then(function (res) {
+          QJS.renewing = '';
+          if (res && res.ok) {
+            var rv = res.result || {};
+            if (rv.renew_error) toast('续期未完成：' + rv.renew_error, true);
+            else toast('续期完成 · 凭证已更新');
+          } else {
+            toast('续期失败：' + ((res && res.message) || '未知错误'), true);
+          }
+          if (current.name === 'accounts') paint(true);
+        });
+        break;
+      }
+      case 'refresh-account': {
+        var ra = el.getAttribute('data-eco');
+        if (!ra || QJS.refreshing) break;
+        QJS.refreshing = ra; paint(true);
+        QJ.live.syncAccount(ra).then(function (res) {
+          QJS.refreshing = '';
+          if (res && res.ok) {
+            var rv = res.result || {};
+            toast(rv.message || ('云端设备清单已刷新 · 共 ' + (rv.total || 0) + ' 台'));
+          } else {
+            toast('刷新失败：' + ((res && res.message) || '未知错误'), true);
+          }
+          if (current.name === 'accounts') paint(true);
+        });
+        break;
+      }
+      /* --- 账号绑定（真实生态） --- */
+      case 'bind-eco': {
+        var be = el.getAttribute('data-eco');
+        if (!QJS.bind) QJS.bind = { eco: be, account: '', password: '', region: 'cn', addresses: {}, pending: [], result: null, busy: false, error: '', oauthUrl: '', oauthState: '', oauthFlow: '', oauthCode: '' };
+        if (QJS.bind.eco !== be) { QJS.bind.eco = be; QJS.bind.pending = []; QJS.bind.result = null; QJS.bind.error = ''; QJS.bind.addresses = {}; QJS.bind.password = ''; QJS.bind.oauthUrl = ''; QJS.bind.oauthState = ''; QJS.bind.oauthFlow = ''; QJS.bind.oauthCode = ''; }
+        paint(true); break;
+      }
+      case 'bind-paste': {
+        var bp = QJS.bind;
+        if (!bp) break;
+        if (!navigator.clipboard || !navigator.clipboard.readText) {
+          bp.error = '当前浏览器不允许网页读取剪贴板，请点一下输入框后按 Ctrl+V 手动粘贴';
+          paint(true); break;
+        }
+        navigator.clipboard.readText().then(function (text) {
+          text = String(text || '').trim();
+          if (!text) { toast('剪贴板是空的，请先到授权标签页按 Ctrl+L、Ctrl+C 复制地址栏', true); return; }
+          bp.oauthCode = text; bp.error = '';
+          if (current.name === 'accounts') paint(true);
+          var hasCode = /[?&]code=([^&#\s]+)/.test(text);
+          toast(hasCode ? '已回填回调地址 · 点下方按钮完成授权' : '已回填剪贴板内容，请确认其中包含 code=…');
+        }).catch(function () {
+          bp.error = '浏览器拒绝了剪贴板读取，请点一下输入框后按 Ctrl+V 手动粘贴';
+          paint(true);
+        });
+        break;
+      }
+      case 'bind-submit': {
+        var b = QJS.bind;
+        if (!b || b.busy) break;
+        var isXm = b.eco === 'xiaomi';
+        if (isXm && !b.oauthUrl && !b.pending.length) {
+          // 第一步：向中枢申请米家 OAuth 授权链接。
+          b.busy = true; b.error = ''; b.result = null; paint(true);
+          QJ.live.startXiaomiOAuth({ region: 'cn' }).then(function (res) {
+            b.busy = false;
+            if (res && res.ok) {
+              var o = res.result || {};
+              b.oauthUrl = o.auth_url || ''; b.oauthState = o.state || ''; b.oauthFlow = o.flow_id || '';
+              toast('授权链接已生成 · 在浏览器完成米家登录后粘贴回调地址');
+            } else {
+              b.error = (res && res.message) || '无法生成授权链接';
+              toast('无法生成授权链接：' + b.error, true);
+            }
+            if (current.name === 'accounts') paint(true);
+          });
+          break;
+        }
+        if (isXm && !b.pending.length) {
+          var rawCode = String(b.oauthCode || '').trim();
+          if (!rawCode) { b.error = '请粘贴米家授权后的回调地址或 code'; paint(true); break; }
+          b.busy = true; b.error = ''; b.result = null; paint(true);
+          QJ.live.completeXiaomiOAuth({ flow_id: b.oauthFlow || '', code: rawCode, state: b.oauthState || '' }).then(function (res) {
+            b.busy = false;
+            if (res && res.ok) {
+              var out = res.result || {};
+              b.result = out;
+              b.pending = Array.isArray(out.pending_devices) ? out.pending_devices : [];
+              b.oauthUrl = ''; b.oauthCode = ''; b.oauthState = ''; b.oauthFlow = '';
+              b.account = (out.binding && out.binding.account) || '米家账号';
+              if (b.pending.length) toast('已读取米家云凭证 · 还需补全中枢网关 IP', true);
+              else toast('米家绑定成功 · 已接入 ' + (out.added_devices || 0) + ' 台设备');
+            } else {
+              b.error = (res && res.message) || '米家授权失败';
+              toast('米家授权失败：' + b.error, true);
+            }
+            if (current.name === 'accounts') paint(true);
+          });
+          break;
+        }
+        var acc = String(b.account || '').trim();
+        if (!isXm && !acc) { b.error = '请填写生态账号'; paint(true); break; }
+        var needsPwd = !b.pending.length || b.eco === 'gree';
+        if (!isXm && needsPwd && !String(b.password || '')) { b.error = '请填写账号密码'; paint(true); break; }
+        if (b.pending.length) {
+          var missing = b.pending.some(function (pd) { return !String(b.addresses[pd.device_id] || '').trim(); });
+          if (missing) { b.error = '请为每台待接入设备填写局域网 IP'; paint(true); break; }
+        }
+        var addresses = b.pending.map(function (pd) { return { device_id: pd.device_id, ip: String(b.addresses[pd.device_id] || '').trim() }; }).filter(function (a) { return a.ip; });
+        // 美的补 IP 时后端复用 vault 密钥，不需要也不应再带密码；格力补 IP 需要重新登录云账号；米家补的是中枢 IP，凭据在 vault 中。
+        var pwd = (b.pending.length && (b.eco === 'midea' || isXm)) ? '' : String(b.password || '');
+        var payload = { ecosystem: b.eco, account: acc, password: pwd, region: b.region || 'cn', addresses: addresses, auto_renew: !!b.autoRenew };
+        b.busy = true; b.error = ''; b.result = null; paint(true);
+        QJ.live.bindAccount(payload).then(function (res) {
+          b.busy = false;
+          if (res && res.ok) {
+            var out = res.result || {};
+            b.result = out;
+            b.pending = Array.isArray(out.pending_devices) ? out.pending_devices : [];
+            if (!b.pending.length || b.eco === 'midea') b.password = '';
+            if (!b.pending.length) { b.address = {}; b.addresses = {}; }
+            b.account = acc;
+            if (b.pending.length) toast('已读取云端设备 · 还有 ' + b.pending.length + ' 台需要补全 IP', true);
+            else toast('绑定成功 · 已新增 ' + (out.added_devices || 0) + ' 台设备');
+          } else {
+            b.error = (res && res.message) || '绑定失败';
+            toast('绑定失败：' + b.error, true);
+          }
+          if (current.name === 'accounts') paint(true);
+        });
+        break;
+      }
+
+      /* --- 首页 / 房间 / 设备列表 --- */
+      case 'run-scene': {
+        if (QJ.live && QJ.live.mode === 'live') {
+          QJS.lastRun = { id: id };
+          paint(true);
+          QJ.live.runScene(id).then(function (res) {
+            if (!res) { if (QJS.lastRun && QJS.lastRun.id === id) QJS.lastRun = null; paint(true); return; }
+            var parts = [res.succeeded + ' 台设备已响应'];
+            if (res.failed) parts.push(res.failed + ' 项执行失败');
+            if (res.skipped && res.skipped.length) parts.push(res.skipped.length + ' 项未接入或离线已跳过');
+            toast('已执行「' + res.name + '」· ' + parts.join('，'), res.failed > 0);
+            paint(true);
+          });
+          break;
+        }
+        var res = QJ.runScene(id);
+        if (!res) break;
+        QJS.lastRun = { id: id };
+        toast('已执行「' + res.scene.name + '」· ' + res.count + ' 台设备联动' + (res.skipped ? '，' + res.skipped + ' 项未接入或离线已跳过' : ''));
+        paint(true);
+        break;
+      }
+      case 'dev-cat': QJS.devCat = el.getAttribute('data-cat'); paint(true); break;
+
+      /* --- 灯光 --- */
+      case 'light-power': {
+        if (!d) break;
+        if (d.offline) { toast((d.offlineNote || '设备离线') + '，暂时无法控制', true); break; }
+        QJ.toggleDevice(d.id); paint(true); break;
+      }
+      case 'light-color': {
+        if (!d) break;
+        d.color = el.getAttribute('data-hex'); d.colorMode = 'color'; d.on = true;
+        if (!d.powerW) d.powerW = d.powerW || 9;
+        QJ.save(); paint(true); break;
+      }
+      case 'light-white': {
+        if (!d) break;
+        d.colorMode = 'white'; d.on = true; QJ.save(); paint(true); break;
+      }
+
+      /* --- 空调 --- */
+      case 'ac-step': {
+        if (!d) break;
+        if (d.offline) { toast((d.offlineNote || '设备离线') + '，暂时无法控制', true); break; }
+        var delta = +el.getAttribute('data-d');
+        var next = d.target + delta;
+        if (next < 16) { toast('已是最低温度 16°C'); break; }
+        if (next > 30) { toast('已是最高温度 30°C'); break; }
+        d.target = next;
+        if (!d.on) { d.on = true; if (!d._live) d.powerW = d.room === 'living' ? 980 : 620; toast('已开机 · 目标温度 ' + next + '°C'); }
+        QJ.save(); paint(true); break;
+      }
+      case 'wh-step': {
+        if (!d) break;
+        if (d.offline) { toast((d.offlineNote || '设备离线') + '，暂时无法控制', true); break; }
+        var wd = +el.getAttribute('data-d');
+        var wn = (d.target != null ? d.target : 50) + wd;
+        if (wn < 30) { toast('已是最低水温 30°C'); break; }
+        if (wn > 75) { toast('已是最高水温 75°C'); break; }
+        d.target = wn;
+        QJ.save(); paint(true); break;
+      }
+      case 'ac-mode': {
+        if (!d) break;
+        d.mode = el.getAttribute('data-mode');
+        if (!d.on) { d.on = true; d.powerW = d.room === 'living' ? 980 : 620; }
+        QJ.save(); paint(true); break;
+      }
+      case 'ac-fan': {
+        if (!d) break;
+        d.fan = el.getAttribute('data-fan'); QJ.save(); paint(true); break;
+      }
+      case 'ac-swing': {
+        if (!d) break;
+        d.swing = !d.swing; QJ.save(); paint(true); break;
+      }
+
+      /* --- 窗帘 --- */
+      case 'curtain-preset': {
+        if (!d) break;
+        var pos = +el.getAttribute('data-pos');
+        d.pos = pos; QJ.save(); paint(true); break;
+      }
+      case 'curtain-pause': {
+        if (!d) break;
+        toast('已暂停 · 当前开合 ' + d.pos + '%'); break;
+      }
+
+      /* --- 摄像头 --- */
+      case 'cam-talk': if (!c) break; c.talk = !c.talk; toast(c.talk ? '对讲已开启，请靠近麦克风说话' : '对讲已结束'); paint(true); break;
+      case 'cam-shot': toast('已截图 · 保存到「栖居监控」相册'); break;
+      case 'cam-record': if (!c) break; c.record = !c.record; toast(c.record ? '已开始录像 · 写入本地 NVR' : '录像已停止并保存'); paint(true); break;
+      case 'cam-playback': if (!c) break; c.playback = !c.playback; paint(true); break;
+      case 'cam-quality': if (!c) break; c.quality = el.getAttribute('data-q'); toast('画质已切换为 ' + c.quality); paint(true); break;
+      case 'cam-detect': if (!c) break; c.detect = !c.detect; toast(c.detect ? '移动侦测已开启' : '移动侦测已关闭'); paint(true); break;
+      case 'cam-ptz': {
+        var dir = el.getAttribute('data-dir');
+        var names = { up: '向上', down: '向下', left: '向左', right: '向右', home: '回到中心' };
+        toast('云台' + names[dir] + '转动'); break;
+      }
+      case 'nvr-play': toast('正在调取今天 18:02 的录像片段…'); break;
+
+      /* --- 实时摄像头（真机） --- */
+      case 'lcam-add': {
+        if (!liveNow() || !QJ.camLive) { toast('演示模式不接入真实摄像头'); break; }
+        QJ.camLive.resetForm(); QJ.camLive.proto('onvif');
+        openSheet(QJ.camLive.addSheet(), 'lcam');
+        QJ.camLive.loadGb();
+        break;
+      }
+      case 'lcam-proto': {
+        var cp = el.getAttribute('data-proto');
+        if (!cp || !QJ.camLive) break;
+        var draft = lcamDraft();
+        QJ.camLive.proto(cp);
+        openSheet(QJ.camLive.addSheet(), 'lcam');
+        lcamRestore(draft);
+        if (cp === 'gb28181') QJ.camLive.loadGb();
+        break;
+      }
+      case 'lcam-discover': {
+        if (!QJ.camLive || QJS.lcamDiscovering) break;
+        QJS.lcamDiscovering = true;
+        var draft2 = lcamDraft();
+        QJ.camLive.setDiscovering(true);
+        openSheet(QJ.camLive.addSheet(), 'lcam');
+        lcamRestore(draft2);
+        QJ.live.discoverCameras(3500).then(function (res) {
+          QJS.lcamDiscovering = false;
+          QJ.camLive.setFound(res && res.ok ? (res.list || []) : null);
+          if (sheetKind !== 'lcam') return;
+          var cur = document.querySelector('.lcam-proto .active');
+          if (!cur || cur.getAttribute('data-proto') !== 'onvif') return;
+          var draft3 = lcamDraft();
+          openSheet(QJ.camLive.addSheet(), 'lcam');
+          lcamRestore(draft3);
+          if (!res || !res.ok) toast('搜索失败：' + ((res && res.message) || '未知错误'), true);
+        });
+        break;
+      }
+      case 'lcam-pick': {
+        var pip = el.getAttribute('data-ip');
+        var hin = document.getElementById('lcam-host');
+        if (!pip || !hin) break;
+        hin.value = pip;
+        toast('已填入 ' + pip + '，补上账号密码后保存');
+        var nin = document.getElementById('lcam-name');
+        if (nin && !nin.value) nin.focus();
+        break;
+      }
+      case 'lcam-save': {
+        if (!QJ.camLive) break;
+        QJ.camLive.save().then(function (res) {
+          if (!res) return;
+          if (!res.ok) { toast((res.invalid ? '' : '添加失败：') + res.message, true); return; }
+          closeSheet();
+          var cam = res.camera || {};
+          toast(cam.online ? '已添加「' + cam.name + '」· 在线' : '已保存「' + cam.name + '」，但暂未连上：' + (cam.last_error || '设备无响应'), !cam.online);
+          go('#/camera/' + encodeURIComponent(cam.id));
+        });
+        break;
+      }
+      case 'lcam-ptz': {
+        var pid = el.getAttribute('data-id'), pdir = el.getAttribute('data-dir');
+        if (!pid || !pdir) break;
+        QJ.live.cameraPtz(pid, pdir).then(function (res) {
+          if (!res || !res.ok) toast('云台控制失败：' + ((res && res.message) || '未知错误'), true);
+        });
+        break;
+      }
+      case 'lcam-shot': {
+        var sid2 = el.getAttribute('data-id');
+        toast('正在抓图…');
+        QJ.camLive.shot(sid2).then(function (res) {
+          if (res.ok) toast('已保存抓图到下载目录');
+          else toast('抓图失败：' + res.message, true);
+        });
+        break;
+      }
+      case 'lcam-retry': {
+        if (QJ.camLive) QJ.camLive.open(el.getAttribute('data-id'), true);
+        break;
+      }
+      case 'lcam-refresh': {
+        var fid = el.getAttribute('data-id');
+        if (!fid || QJS.camRefreshing) break;
+        QJS.camRefreshing = true;
+        toast('正在重新探测设备…');
+        QJ.live.refreshCamera(fid).then(function (res) {
+          QJS.camRefreshing = false;
+          if (!res || !res.ok) { toast('探测失败：' + ((res && res.message) || '未知错误'), true); return; }
+          var cam2 = res.camera || {};
+          toast(cam2.online ? '设备在线' + (cam2.resolution ? ' · ' + cam2.resolution : '') : '设备仍离线：' + (cam2.last_error || '无响应'), !cam2.online);
+          if (current.name === 'camera' && current.param === fid) paint(false);
+        });
+        break;
+      }
+      case 'lcam-del': {
+        var did = el.getAttribute('data-id');
+        var camD = QJ.camLive && QJ.camLive.camById(did);
+        if (!camD) break;
+        if (!window.confirm('移除摄像头「' + camD.name + '」？中枢将停止转发它的画面。')) break;
+        QJ.live.removeCamera(did).then(function (res) {
+          if (!res || !res.ok) { toast('移除失败：' + ((res && res.message) || '未知错误'), true); return; }
+          toast('已移除「' + camD.name + '」');
+          go('#/security');
+        });
+        break;
+      }
+      case 'lcam-ch': {
+        var chId = el.getAttribute('data-id'), ch = el.getAttribute('data-ch');
+        if (chId && QJ.camLive) QJ.camLive.switchChannel(chId, ch);
+        break;
+      }
+      case 'lcam-rec': {
+        var rid = el.getAttribute('data-id');
+        var camR = QJ.camLive && QJ.camLive.camById(rid);
+        if (!camR || !QJ.live.cameraSetRecording) break;
+        var turnOn = !camR.recording;
+        toast(turnOn ? '正在开始录像…' : '正在停止录像并保存片段…');
+        QJ.live.cameraSetRecording(rid, turnOn, QJ.camLive.currentChannel()).then(function (res) {
+          if (!res || !res.ok) { toast('录像操作失败：' + ((res && res.message) || '未知错误'), true); return; }
+          var onNow = res.camera && res.camera.recording != null ? !!res.camera.recording : turnOn;
+          QJ.camLive.markRecording(rid, onNow);
+          toast(onNow ? '已开始录像 · 片段保存在中枢本地' : '已停止录像 · 片段已保存到本机');
+          if (current.name === 'camera' && current.param === rid) QJ.camLive.loadRecordings(rid);
+        });
+        break;
+      }
+      case 'lcam-preset-save': {
+        var sid3 = el.getAttribute('data-id');
+        var pin = document.getElementById('lcam-preset-name');
+        var pname = pin ? String(pin.value || '').trim() : '';
+        if (!sid3 || !QJ.live.cameraSavePreset) break;
+        QJ.live.cameraSavePreset(sid3, pname).then(function (res) {
+          if (!res || !res.ok) { toast('保存预置位失败：' + ((res && res.message) || '未知错误'), true); return; }
+          if (pin) pin.value = '';
+          var saved = res.preset || {};
+          toast('已把当前视角存为预置位「' + (saved.name || saved.token || pname) + '」');
+          QJ.camLive.loadPresets(sid3);
+        });
+        break;
+      }
+      case 'lcam-preset-goto': {
+        var gid = el.getAttribute('data-id'), gtok = el.getAttribute('data-token');
+        if (!gid || !gtok || !QJ.live.cameraGotoPreset) break;
+        QJ.live.cameraGotoPreset(gid, gtok).then(function (res) {
+          if (!res || !res.ok) { toast('转到预置位失败：' + ((res && res.message) || '未知错误'), true); return; }
+          toast('摄像头已转到该预置位');
+        });
+        break;
+      }
+      case 'lcam-preset-del': {
+        var xid = el.getAttribute('data-id'), xtok = el.getAttribute('data-token');
+        if (!xid || !xtok || !QJ.live.cameraDeletePreset) break;
+        if (!window.confirm('删除预置位 ' + xtok + '？')) break;
+        QJ.live.cameraDeletePreset(xid, xtok).then(function (res) {
+          if (!res || !res.ok) { toast('删除预置位失败：' + ((res && res.message) || '未知错误'), true); return; }
+          toast('已删除预置位');
+          QJ.camLive.loadPresets(xid);
+        });
+        break;
+      }
+      case 'lcam-seg': {
+        var segId = el.getAttribute('data-id'), seg = el.getAttribute('data-seg');
+        var camS = QJ.camLive && QJ.camLive.camById(segId);
+        if (!segId || !seg || !QJ.live.cameraRecordingUrl) break;
+        var segUrl = QJ.live.cameraRecordingUrl(segId, seg);
+        openSheet('<h3>录像回放</h3><p class="sheet-sub">' + esc((camS && camS.name) || '摄像头') + ' · 片段 ' + esc(seg) + ' · 直接从中枢本机读取</p>'
+          + '<video class="lcam-player" controls playsinline autoplay src="' + segUrl + '"></video>'
+          + '<div class="lcam-player-acts"><a class="btn soft" href="' + segUrl + '" download="' + esc(seg) + '.mp4">' + QJ.ic('movie') + '下载片段</a>'
+          + '<button class="btn soft" data-act="close-sheet">' + QJ.ic('x') + '关闭</button></div>', 'lcam-seg');
+        break;
+      }
+
+      /* --- 智能 --- */
+      case 'smart-tab': QJS.smartTab = el.getAttribute('data-tab'); paint(true, true); break;
+      case 'auto-toggle': {
+        if (QJ.live && QJ.live.mode === 'live') {
+          QJ.live.toggleAutomation(id).then(function (a) {
+            if (a) { toast('「' + a.name + '」已' + (a.enabled ? '启用' : '暂停')); paint(true); }
+          });
+          break;
+        }
+        var a = QJ.toggleAutomation(id);
+        if (a) { toast('「' + a.name + '」已' + (a.enabled ? '启用' : '暂停')); paint(true); }
+        break;
+      }
+      case 'auto-pick': {
+        var key2 = el.getAttribute('data-tpl'), tpl = null;
+        QJV.AUTO_TPL.forEach(function (t) { if (t.key === key2) tpl = t; });
+        if (!tpl) break;
+        if (QJ.live && QJ.live.mode === 'live') {
+          QJ.live.createFromTemplate(tpl).then(function (a) {
+            if (!a) return;
+            closeSheet();
+            QJS.smartTab = 'autos';
+            if (current.name === 'smart') { paint(true, true); } else { go('#/smart'); }
+            toast('已创建并启用「' + a.name + '」· 由家庭中枢本地执行');
+          });
+          break;
+        }
+        QJ.store.automations.push({ id: 'auto-' + Date.now(), name: tpl.name, icon: tpl.icon, color: tpl.color, bg: tpl.bg, enabled: true, whenIcon: tpl.whenIcon, when: tpl.when, cond: tpl.cond, thenIcon: tpl.thenIcon, then: tpl.then, last: '尚未执行', runs: 0 });
+        QJ.save();
+        closeSheet();
+        QJS.smartTab = 'autos';
+        if (current.name === 'smart') { paint(true, true); } else { go('#/smart'); }
+        toast('已创建并启用「' + tpl.name + '」');
+        break;
+      }
+
+      /* --- 安防 / 消息 --- */
+      case 'sec-mode': {
+        var mode = el.getAttribute('data-mode');
+        var meta = QJ.SECURITY[mode];
+        var secLocal = QJ.live && QJ.live.mode === 'live';
+        if (secLocal) {
+          QJ.live.setSecurity(mode).then(function (st) {
+            if (!st) return;
+            toast('安防已切换为「' + meta.label + '」' + (mode === 'away' ? ' · 传感器与摄像头已布防' : mode === 'home' ? ' · 居家守护中' : ' · 仅记录事件'));
+            paint(true);
+          });
+          break;
+        }
+        QJ.setSecurity(mode);
+        toast('安防已切换为「' + meta.label + '」' + (secLocal ? ' · 仅保存在本机，后端布防尚未接入' : (mode === 'away' ? ' · 传感器与摄像头已布防' : mode === 'home' ? ' · 居家守护中' : ' · 仅记录事件')));
+        paint(true); break;
+      }
+      case 'msg-read':
+        if (id) {
+          if (QJ.live && QJ.live.mode === 'live') { QJ.live.markRead(id).then(function () { paint(true); }); }
+          else { QJ.markRead(id); paint(true); }
+        }
+        break;
+      case 'mark-all':
+        if (QJ.live && QJ.live.mode === 'live') {
+          QJ.live.markAllRead().then(function (st) { if (st) { toast('全部消息已标记为已读'); paint(true); } });
+        } else { QJ.markAllRead(); toast('全部消息已标记为已读'); paint(true); }
+        break;
+      case 'energy-sync':
+        if (QJ.live && QJ.live.mode === 'live') { toast('用电计量尚未接入后端，暂无真实数据', true); break; }
+        toast('已从 5 个生态同步最新用电数据'); break;
+
+      /* --- 生态 --- */
+      case 'sync-eco': {
+        var eid = el.getAttribute('data-eco');
+        if (QJ.live && QJ.live.mode === 'live') { QJ.live.refresh(); toast('已请求中枢刷新「' + QJ.eco(eid).name + '」状态'); break; }
+        var n = QJ.syncEco(eid);
+        toast('已同步「' + QJ.eco(eid).name + '」· ' + n + ' 台设备');
+        paint(true); break;
+      }
+      case 'connect-eco': {
+        var ce = el.getAttribute('data-eco'), e2 = QJ.eco(ce);
+        if (QJ.live && QJ.live.mode === 'live') { openLiveBinding(ce); break; }
+        if (QJ.store.ecos[ce]) { QJ.store.ecos[ce].connected = true; QJ.store.ecos[ce].lastSync = '刚刚'; QJ.save(); }
+        toast('已通过 ' + e2.name + ' 官方授权连接');
+        paint(true); break;
+      }
+      case 'eco-pick': startAdd(el.getAttribute('data-eco')); break;
+
+      /* --- 添加设备 --- */
+      case 'add-eco': startAdd(el.getAttribute('data-eco')); break;
+      case 'rescan': if (fl) { fl.scanned = false; paint(true); scheduleScan(); } break;
+      case 'pick-cand': {
+        if (!fl) break;
+        var list = QJ.CANDIDATES[fl.eco] || [], cand = list[+el.getAttribute('data-idx')];
+        if (!cand) break;
+        fl.cand = cand; fl.name = cand.name; fl.step = 'pair'; fl.progress = 0;
+        paint(true); view.scrollTop = 0; runPair(); break;
+      }
+      case 'pick-room': {
+        if (!fl) break;
+        var inp = document.getElementById('add-name');
+        if (inp) fl.name = inp.value;
+        fl.room = el.getAttribute('data-room'); paint(true); break;
+      }
+      case 'finish-add': {
+        if (!fl || !fl.cand) break;
+        if (QJ.live && QJ.live.mode === 'live') { openLiveBinding(fl.eco); break; }
+        var input = document.getElementById('add-name');
+        var nm = (input && input.value.trim()) || fl.name || fl.cand.name;
+        var ecoId = fl.eco === 'scan' ? (fl.cand.eco || 'esp32') : fl.eco;
+        var added = QJ.addDevice(ecoId, fl.cand, nm, fl.room);
+        toast('「' + nm + '」已添加到' + QJ.room(fl.room).name);
+        QJS.addFlow = null;
+        go('#/device/' + added.id);
+        break;
+      }
+      case 'continue-add': QJS.addFlow = null; if (location.hash === '#/add') { renderRoute(); } else { go('#/add'); } break;
+      default: break;
+    }
+  }
+
+  /* ---------------- 全局事件委托 ---------------- */
+  document.addEventListener('click', function (e) {
+    var el;
+    if ((el = e.target.closest('[data-toggle]'))) {
+      e.stopPropagation();
+      var d = QJ.toggleDevice(el.getAttribute('data-toggle'), el.getAttribute('data-ch') || undefined);
+      if (!d) toast('设备离线，暂时无法控制', true);
+      else paint(true);
+      return;
+    }
+    if ((el = e.target.closest('#search-clear'))) {
+      QJS.devQuery = '';
+      var inp = document.getElementById('dev-search');
+      if (inp) { inp.value = ''; inp.focus(); }
+      var list = document.getElementById('dev-list');
+      if (list) list.innerHTML = QJV.deviceList();
+      el.classList.remove('show');
+      return;
+    }
+    if ((el = e.target.closest('[data-act]'))) { handleAct(el.getAttribute('data-act'), el, e); return; }
+    if ((el = e.target.closest('[data-go]'))) { go(el.getAttribute('data-go')); return; }
+    if ((el = e.target.closest('[data-back]'))) { goBack(); return; }
+  });
+
+  view.addEventListener('input', function (e) {
+    var t = e.target;
+    if (!t) return;
+    if (t.id === 'dev-search') {
+      QJS.devQuery = t.value;
+      var list = document.getElementById('dev-list');
+      if (list) list.innerHTML = QJV.deviceList();
+      var c = document.getElementById('search-clear');
+      if (c) c.classList.toggle('show', !!t.value);
+    } else if (t.id === 'add-name' && QJS.addFlow) {
+      QJS.addFlow.name = t.value;
+    } else if (QJS.bind && t.getAttribute) {
+      var bf = t.getAttribute('data-bind-field'), bi = t.getAttribute('data-bind-ip');
+      if (bf) QJS.bind[bf] = t.type === 'checkbox' ? t.checked : t.value;
+      else if (bi) QJS.bind.addresses[bi] = t.value;
+    }
+  });
+
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && sheetRoot.classList.contains('open')) closeSheet();
+    if ((e.key === 'Enter' || e.key === ' ') && e.target && e.target.getAttribute && e.target.getAttribute('role') === 'button' && e.target.dataset && (e.target.dataset.go || e.target.dataset.act)) {
+      e.preventDefault();
+      e.target.click();
+    }
+  });
+
+  /* ---------------- 启动 ---------------- */
+  tabbar.innerHTML = TABS.map(function (t) {
+    return '<button class="tab" data-go="#/' + t[0] + '" data-tab="' + t[0] + '"><span class="tab-ic">' + QJ.ic(t[1]) + '</span>' + t[2] + '</button>';
+  }).join('');
+  var wide = window.matchMedia('(min-width: 768px)');
+  function renderSidebar() {
+    if (!sidebar) return;
+    if (!wide.matches) { sidebar.innerHTML = ''; return; }
+    var ic = QJ.ic;
+    var L = QJ.live ? QJ.live.status() : { dot: '#C9A227', label: '正在探测家庭中枢…', hubSub: '尚未连接' };
+    var live = liveNow();
+    var homeTitle = live ? ((QJ.live.homeName) || '我的家') : '我的家';
+    var avatarChar = homeTitle.slice(0, 1) || '家';
+    var userName = live ? '本机管理员' : '未连接';
+    var userRole = live ? '本机账户' : '—';
+    sidebar.innerHTML = ''
+      + '<div class="sb-brand"><span class="sb-logo">' + ic('leaf') + '</span><span class="sb-brand-text"><b>栖居</b><em>Dwell-Hub · 全屋智能</em></span></div>'
+      + '<button class="sb-home" data-go="#/family" aria-label="' + QJ.esc(homeTitle) + '"><span class="sb-home-ic">' + ic('home-2') + '</span><span class="sb-home-text"><b>' + QJ.esc(homeTitle) + '</b><small><i style="background:' + L.dot + '"></i>' + L.label + '</small></span></button>'
+      + '<div class="sb-label">导航</div>'
+      + '<nav class="sb-nav" aria-label="主导航">' + TABS.map(function (t) {
+        return '<button class="sb-item" data-go="#/' + t[0] + '" data-tab="' + t[0] + '"><span class="sb-ic">' + ic(t[1]) + '</span><span class="sb-text">' + t[2] + '</span></button>';
+      }).join('') + '</nav>'
+      + '<div class="sb-foot">'
+      + '<div class="sb-hub"><span class="sb-hub-dot" style="background:' + L.dot + '"></span><div><b>家庭中枢</b><small>' + L.hubSub + '</small></div></div>'
+      + '<button class="sb-user" data-go="#/me" aria-label="我的账户"><span class="sb-avatar">' + QJ.esc(avatarChar) + '</span><span class="sb-user-text"><b>' + userName + '</b><small>' + userRole + '</small></span><span class="sb-user-chev">' + ic('chevron-right') + '</span></button>'
+      + '</div>';
+    updateTabs();
+  }
+  renderSidebar();
+  if (wide.addEventListener) wide.addEventListener('change', renderSidebar);
+  else if (wide.addListener) wide.addListener(renderSidebar);
+  if (QJ.live && QJ.live.attach) QJ.live.attach({ paint: function () { paint(true); renderSidebar(); }, toast: toast });
+  renderRoute();
+})();

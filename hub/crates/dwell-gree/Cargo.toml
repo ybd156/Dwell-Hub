@@ -1,0 +1,19 @@
+[package]
+name = "dwell-gree"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+dwell-core = { path = "../dwell-core" }
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+aes = "0.8"
+aes-gcm = "0.10"
+base64 = "0.22"

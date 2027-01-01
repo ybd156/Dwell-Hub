@@ -1,0 +1,11 @@
+import { launch, sleep } from './cdp.mjs';
+const ROOT = process.env.DWELL_URL || 'http://127.0.0.1:8787/index.html';
+const b = await launch({ dpr: 1 });
+await b.goto(ROOT + '#/device/cam-living', 900);
+const shot = await b.send('Page.captureScreenshot', { format: 'png', fromSurface: true });
+const data = 'data:image/png;base64,' + shot.data;
+const out = await b.eval(`new Promise((res) => { const img = new Image(); img.onload = () => { const c = document.createElement('canvas'); c.width = img.width; c.height = img.height; const x = c.getContext('2d'); x.drawImage(img, 0, 0); const pts = [[195,10],[195,30],[195,44],[195,50],[195,60],[10,20],[30,22],[360,20],[195,700]]; res(JSON.stringify({ size: [img.width, img.height], px: pts.map(p => p.join(',') + ' => ' + Array.from(x.getImageData(p[0], p[1], 1, 1).data).join(',')) })); }; img.src = ${JSON.stringify(data)}; })`);
+console.log(out);
+const el = await b.eval(`(() => { const e = document.elementFromPoint(195, 20); return e ? e.tagName + '.' + e.className + ' | ' + (e.textContent||'').slice(0,30) : 'none'; })()`);
+console.log('elementFromPoint(195,20):', el);
+await b.close(); process.exit(0);

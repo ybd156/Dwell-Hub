@@ -1,0 +1,20 @@
+[package]
+name = "dwell-sim"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+dwell-core = { path = "../dwell-core" }
+dwell-xiaomi = { path = "../dwell-xiaomi" }
+dwell-midea = { path = "../dwell-midea" }
+dwell-gree = { path = "../dwell-gree" }
+anyhow.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true

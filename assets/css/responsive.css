@@ -1,0 +1,592 @@
+/* ==========================================================================
+   栖居 Dwell-Hub — 三端自适应（手机 / 平板 / 电脑）
+   基准：app.css 为手机竖屏（390×844）。
+   断点：≥768  平板竖屏 / 横屏：左侧 84px 图标导航栏，隐藏状态栏与底部 Tab，页面留白重排
+         ≥1024 平板横屏 / 电脑：首页、设备详情、安防、能源、我的、家庭管理切换为多栏
+         ≥1200 电脑宽屏：侧栏展开为 240px（品牌 + 家庭卡 + 图标文字导航 + 中枢状态 + 用户）
+   原则：手机端像素保持不变；宽屏只做布局重排与间距归零，不改组件视觉语言。
+   ========================================================================== */
+
+/* ---------- 所有端通用：原内联样式迁出，便于宽屏覆盖 ---------- */
+.sidebar { display: none; }
+.eco-tile.wide { width: calc(100% - 40px); margin: 0 20px; }
+
+/* ==========================================================================
+   ≥768 · 平板与桌面公共壳层
+   ========================================================================== */
+@media (min-width: 768px) {
+  :root { --rail: 84px; }
+
+  html, body { height: 100%; }
+  body { display: block; padding: 0 !important; }
+
+  /* 铺满视口，去掉手机外框 */
+  .app {
+    width: 100%;
+    max-width: none;
+    height: 100vh;
+    height: 100dvh;
+    border-radius: 0;
+    border: none;
+    box-shadow: none;
+    display: block;
+  }
+  .statusbar { display: none; }
+  .tabbar { display: none !important; }
+
+  /* 内容滚动区：侧栏右侧整块区域 */
+  .view {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: var(--rail);
+    right: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(27, 38, 32, .18) transparent;
+  }
+  .view::-webkit-scrollbar { display: block; width: 10px; height: 10px; }
+  .view::-webkit-scrollbar-thumb { background: rgba(27, 38, 32, .16); border-radius: 8px; border: 3px solid transparent; background-clip: content-box; }
+  .view::-webkit-scrollbar-track { background: transparent; }
+
+  /* 页面骨架：统一留白 + 纵向节奏 */
+  .page {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    width: 100%;
+    max-width: 1240px;
+    margin: 0 auto;
+    padding: 20px 32px 56px;
+  }
+  .page > * { margin: 0; }
+  .page > .nav { padding: 4px 0 10px; }
+  .page > .page-head,
+  .page > .home-head,
+  .page > .smart-head { padding: 0; }
+
+  /* 字号在宽屏上略微放大一档 */
+  .greet { font-size: 30px; }
+  .page-title { font-size: 32px; }
+  .sec-title { font-size: 19px; }
+  .sec-head { padding: 0 2px; }
+
+  /* 弹层：桌面端居中模态，而不是底部抽屉 */
+  .sheet {
+    left: 50%;
+    right: auto;
+    top: 50%;
+    bottom: auto;
+    width: min(460px, calc(100vw - 48px));
+    max-height: min(720px, 86vh);
+    padding: 24px;
+    border-radius: 28px;
+    transform: translate(-50%, -46%) scale(.96);
+    opacity: 0;
+    transition: transform .3s cubic-bezier(.2, .9, .25, 1), opacity .22s;
+    box-shadow: 0 30px 80px -20px rgba(0, 0, 0, .5);
+  }
+  #sheet-root.open .sheet { transform: translate(-50%, -50%) scale(1); opacity: 1; }
+  .sheet-grab { display: none; }
+  .sheet h3 { font-size: 20px; }
+
+  #toast-root { left: var(--rail); bottom: 32px; }
+
+  button:focus-visible,
+  [role="button"]:focus-visible,
+  input:focus-visible { outline: 2px solid var(--pine); outline-offset: 2px; }
+
+  /* ---------------- 侧边栏（图标栏） ---------------- */
+  .sidebar {
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: var(--rail);
+    z-index: 40;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 18px 10px 18px;
+    color: #F7F1E3;
+    background:
+      radial-gradient(120% 40% at 50% 0%, rgba(247, 217, 164, .14), transparent 60%),
+      linear-gradient(180deg, #17402F 0%, #102E23 100%);
+    box-shadow: inset -1px 0 0 rgba(255, 255, 255, .05);
+  }
+  .sb-brand { display: flex; align-items: center; justify-content: center; width: 100%; padding: 2px 0 4px; }
+  .sb-logo {
+    width: 44px; height: 44px; border-radius: 15px; flex: none;
+    display: grid; place-items: center; font-size: 23px; color: #173F30;
+    background: linear-gradient(145deg, #F9DFAE, #F2A03D);
+    box-shadow: 0 10px 18px -8px rgba(0, 0, 0, .55);
+  }
+  .sb-brand-text { display: none; }
+  .sb-home { display: none; }
+  .sb-label { display: none; }
+
+  .sb-nav { display: flex; flex-direction: column; align-items: center; gap: 8px; width: 100%; margin-top: 26px; }
+  .sb-item {
+    width: 100%;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+    padding: 11px 0 9px; border-radius: 18px;
+    color: rgba(247, 241, 227, .66); font-size: 11px; font-weight: 500; letter-spacing: .02em;
+    transition: background .2s, color .2s, transform .15s;
+  }
+  .sb-item .sb-ic { display: grid; place-items: center; font-size: 22px; line-height: 1; }
+  .sb-item.active {
+    background: #FFF8EA; color: #143A2B; font-weight: 700;
+    box-shadow: 0 10px 22px -12px rgba(0, 0, 0, .65);
+  }
+  .sb-item:active { transform: scale(.96); }
+
+  .sb-foot { margin-top: auto; width: 100%; display: flex; flex-direction: column; align-items: center; gap: 10px; }
+  .sb-hub { display: none; }
+  .sb-user { display: flex; align-items: center; justify-content: center; width: 100%; padding: 6px 0; border-radius: 16px; }
+  .sb-avatar {
+    width: 40px; height: 40px; border-radius: 50%; flex: none;
+    display: grid; place-items: center; font-size: 15px; font-weight: 700; color: #143A2B;
+    background: linear-gradient(145deg, #F9DFAE, #F2A03D);
+    box-shadow: 0 8px 16px -8px rgba(0, 0, 0, .55);
+  }
+  .sb-user-text, .sb-user-chev { display: none; }
+
+  /* ======================================================================
+     首页
+     ====================================================================== */
+  .route-home .page { max-width: 980px; }
+  /* 快捷场景：横滑 → 六等分卡片 */
+  .route-home .scenes-scroll {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 8px;
+    justify-items: center;
+    overflow: visible;
+    padding: 16px 10px;
+    background: var(--surface);
+    border-radius: 24px;
+    box-shadow: var(--shadow-card);
+  }
+  .route-home .room-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; padding: 0; }
+  .route-home .quick-scroll { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; overflow: visible; padding: 0; }
+  .route-home .qcard { width: auto; }
+  .route-home .energy-strip { width: 100%; }
+
+  /* ======================================================================
+     设备详情（灯光 / 空调 / 窗帘 / 插座开关 / 传感器）
+     ====================================================================== */
+  .route-device .page { max-width: 720px; }
+  .route-device.type-camera .cam-stage, .route-camera .cam-stage { height: auto; aspect-ratio: 400 / 260; }
+  .route-device.type-camera .cam-bottom, .route-camera .cam-bottom { left: 20px; right: 20px; bottom: 24px; }
+
+  /* ======================================================================
+     安防
+     ====================================================================== */
+  .route-security .page { max-width: 900px; }
+  .route-security .cam-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; padding: 0; }
+  .route-security .nvr-card { width: 100%; margin: 0; }
+
+  /* ======================================================================
+     能源
+     ====================================================================== */
+  .route-energy .page { max-width: 840px; }
+  .en-rank .rank-list { margin: 4px 0 0; padding: 0; background: transparent; box-shadow: none; border-radius: 0; }
+
+  /* ======================================================================
+     智能（场景 / 自动化）
+     ====================================================================== */
+  .route-smart .page { max-width: 1100px; }
+  .route-smart .smart-seg { max-width: 360px; }
+  .route-smart .scene-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; padding: 0; margin-top: 0; }
+  .route-smart .auto-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; padding: 0; margin-top: 0; align-items: start; }
+  .route-smart .sc-desc { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+
+  /* ======================================================================
+     消息
+     ====================================================================== */
+  .route-messages .page { max-width: 860px; }
+  .route-messages .msg-day { margin: 6px 4px -6px; }
+  .route-messages .msg-day:first-of-type { margin-top: 0; }
+
+  /* ======================================================================
+     我的
+     ====================================================================== */
+  .route-me .page { max-width: 640px; }
+
+  /* ======================================================================
+     家庭管理
+     ====================================================================== */
+  .route-family .page { max-width: 820px; }
+
+  /* ======================================================================
+     生态接入
+     ====================================================================== */
+  .route-ecosystems .page { max-width: 1100px; }
+  .route-ecosystems .eco-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; padding: 0; margin-top: 0; }
+  .route-ecosystems .btn-wrap { max-width: 360px; }
+  .route-ecosystems .btn-wrap .btn { width: 100%; }
+
+  /* ======================================================================
+     添加设备
+     ====================================================================== */
+  .route-add .page { max-width: 760px; }
+  .route-add .eco-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding: 0; }
+  .route-add .eco-tile.wide { width: 100%; margin: 0; }
+  .route-add .cand-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding: 0; margin-top: 0; }
+
+  /* ======================================================================
+     设备列表
+     ====================================================================== */
+  .route-devices .page { max-width: 1180px; }
+  .route-devices .search { max-width: 520px; }
+  .route-devices .cats { padding: 0; }
+  .route-devices #dev-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; align-items: start; }
+  .route-devices #dev-list > .group { margin: 0; }
+  .route-devices #dev-list > .empty { grid-column: 1 / -1; }
+  /* 卡片变窄后，副标题整行省略，分隔点不再被挤扁 */
+  .route-devices #dev-list .drow-sub { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .route-devices #dev-list .drow-sub > span { display: inline; overflow: visible; text-overflow: clip; }
+  .route-devices #dev-list .drow-sub > span + span { margin-left: 5px; }
+
+  /* ======================================================================
+     房间详情
+     ====================================================================== */
+  .route-room .page { max-width: 860px; }
+  .route-room .chips-scroll { padding: 0; }
+}
+
+/* 平板竖屏（两列生态卡片）时收紧卡片头部尺寸，避免平台名折行 */
+@media (min-width: 768px) and (max-width: 1023px) {
+  .route-ecosystems .eco-card { padding: 13px 12px; }
+  .route-ecosystems .eco-top { gap: 10px; }
+  .route-ecosystems .eco-logo { width: 42px; height: 42px; border-radius: 14px; font-size: 18px; }
+  .route-ecosystems .eco-sync { width: 34px; height: 34px; font-size: 16px; }
+  .route-ecosystems .eco-name { font-size: 14.5px; gap: 6px; }
+  .route-ecosystems .eco-mode { padding: 2px 6px; font-size: 10px; }
+}
+
+/* ==========================================================================
+   ≥1024 · 平板横屏 / 电脑：多栏仪表盘布局
+   ========================================================================== */
+@media (min-width: 1024px) {
+  .page { padding: 22px 32px 56px; }
+
+  /* ---------------- 首页：左主内容 + 右侧快捷操作栏 ---------------- */
+  .route-home .page { max-width: 1240px; }
+  .route-home .home-cols {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 320px;
+    column-gap: 28px;
+    align-items: start;
+  }
+  .route-home .home-main,
+  .route-home .home-side { display: flex; flex-direction: column; min-width: 0; }
+  .route-home .home-main { container-type: inline-size; }
+
+  /* 还原子节点外边距（嵌套后不再命中 .page > *） */
+  .route-home .home-main > *,
+  .route-home .home-side > * { margin-left: 0; margin-right: 0; margin-top: 0; }
+  .route-home .home-main > .hero { margin: 0; }
+  .route-home .home-main > .sec-head { margin: 24px 0 12px; }
+  .route-home .home-main > .room-grid { padding: 0; }
+  .route-home .home-main > .scenes-scroll { margin: 0; }
+
+  .route-home .home-side > .sec-head { margin: 0 0 12px; }
+  .route-home .home-side > .quick-scroll {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    overflow: visible;
+    padding: 0;
+  }
+  .route-home .home-side > .energy-strip { margin: 20px 0 0; width: 100%; padding: 15px 14px; }
+
+  /* ---------------- 设备详情：左侧常驻控制面板 + 右侧功能卡片 ---------------- */
+  .route-device:not(.type-camera):not(.type-nvr) .page {
+    display: grid;
+    grid-template-columns: minmax(0, 400px) minmax(0, 1fr);
+    column-gap: 28px;
+    row-gap: 18px;
+    align-items: start;
+    max-width: 1180px;
+    padding-top: 16px;
+  }
+  .route-device:not(.type-camera):not(.type-nvr) .page > * { grid-column: 2; }
+  .route-device:not(.type-camera):not(.type-nvr) .page > .nav { grid-column: 1 / -1; }
+  .route-device:not(.type-camera):not(.type-nvr) .page > :nth-child(2) {
+    grid-column: 1;
+    grid-row: 2 / span 12;
+    align-self: start;
+    position: sticky;
+    top: 16px;
+  }
+
+  /* NVR：左通道列表信息，右录像通道九宫格 */
+  .route-device.type-nvr .page {
+    display: grid;
+    grid-template-columns: 340px minmax(0, 1fr);
+    grid-template-areas:
+      "nav  nav"
+      "hero ch-h"
+      "hero ch"
+      "btn  ch"
+      "info ch";
+    column-gap: 28px;
+    row-gap: 18px;
+    align-items: start;
+    max-width: 1180px;
+    padding-top: 16px;
+  }
+  .route-device.type-nvr .page > .nav { grid-area: nav; }
+  .route-device.type-nvr .page > .nvr-hero { grid-area: hero; align-self: stretch; position: static; }
+  .route-device.type-nvr .page > .sec-head { grid-area: ch-h; align-self: end; }
+  .route-device.type-nvr .page > .ch-grid { grid-area: ch; padding: 0; gap: 16px; align-content: start; }
+  .route-device.type-nvr .page > .btn-wrap { grid-area: btn; }
+  .route-device.type-nvr .page > .info-card { grid-area: info; }
+
+  /* 摄像头：左实时画面 + 右侧控制面板 */
+  .route-device.type-camera .page, .route-camera .page { display: block; max-width: 1180px; padding-top: 16px; }
+  .route-device.type-camera .cam-page, .route-camera .cam-page { 
+    display: grid;
+    grid-template-columns: minmax(0, 1.32fr) minmax(0, 1fr);
+    column-gap: 26px;
+    align-items: start;
+  }
+  .route-device.type-camera .cam-stage, .route-camera .cam-stage { border-radius: 28px; box-shadow: var(--shadow-card); }
+  .route-device.type-camera .cam-body, .route-camera .cam-body { 
+    margin: 0;
+    padding: 0;
+    border-radius: 0;
+    background: transparent;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  .route-device.type-camera .cam-body > *, .route-camera .cam-body > * { margin: 0; }
+  .route-device.type-camera .cam-head, .route-camera .cam-head { padding: 0; }
+  .route-device.type-camera .cam-body .ctrl-card, .route-camera .cam-body .ctrl-card,
+  .route-device.type-camera .cam-body .info-card, .route-camera .cam-body .info-card { padding-left: 16px; padding-right: 16px; }
+
+  /* ---------------- 安防：状态面板 + 摄像头 / 传感器 / 事件 ---------------- */
+  .route-security .page {
+    display: grid;
+    grid-template-columns: minmax(0, .92fr) minmax(0, 1.08fr);
+    grid-template-areas:
+      "head    head"
+      "hero    sh-cams"
+      "hero    cams"
+      "hero    nvr"
+      "sh-sens sh-events"
+      "sens    events";
+    column-gap: 28px;
+    row-gap: 0;
+    align-items: start;
+    max-width: 1180px;
+  }
+  .route-security .page > .page-head { grid-area: head; margin-bottom: 18px; }
+  .route-security .page > .sec-hero {
+    grid-area: hero;
+    align-self: stretch;
+    display: flex;
+    flex-direction: column;
+    margin: 0;
+  }
+  .route-security .page > .sec-hero .sec-stats { margin-top: auto; }
+  .route-security .page > .sh-cams { grid-area: sh-cams; margin: 0 0 12px; }
+  .route-security .page > .cam-grid { grid-area: cams; }
+  .route-security .page > .nvr-card { grid-area: nvr; margin: 16px 0 0; }
+  .route-security .page > .sh-sens { grid-area: sh-sens; margin: 28px 0 12px; }
+  .route-security .page > .sh-events { grid-area: sh-events; margin: 28px 0 12px; }
+  .route-security .page > .sens-list { grid-area: sens; margin: 0; }
+  .route-security .page > .msg-list { grid-area: events; margin: 0; }
+
+  /* ---------------- 能源：2×2 卡片栅格 ---------------- */
+  .route-energy .page {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-areas:
+      "head head"
+      "hero week"
+      "rank eco"
+      "tip  tip";
+    column-gap: 24px;
+    row-gap: 24px;
+    align-items: stretch;
+    max-width: 1180px;
+  }
+  .route-energy .page > .page-head { grid-area: head; margin-bottom: -6px; }
+  .route-energy .page > .energy-hero { grid-area: hero; margin: 0; }
+  .route-energy .page > .en-week { grid-area: week; margin: 0; display: flex; flex-direction: column; }
+  .route-energy .page > .en-week .bars { flex: 1; height: auto; min-height: 160px; }
+  .route-energy .page > .en-rank { grid-area: rank; margin: 0; }
+  .route-energy .page > .en-eco { grid-area: eco; margin: 0; }
+  .route-energy .page > .tip-card { grid-area: tip; margin: 0; }
+
+  /* ---------------- 我的：左资料卡 + 右菜单两栏 ---------------- */
+  .route-me .page {
+    display: grid;
+    grid-template-columns: 340px minmax(0, 1fr);
+    grid-template-areas:
+      "head    head"
+      "profile ma"
+      "profile mb"
+      "mc      mb";
+    column-gap: 24px;
+    row-gap: 16px;
+    align-items: start;
+    max-width: 1040px;
+  }
+  .route-me .page > .page-head { grid-area: head; }
+  .route-me .page > .profile-card {
+    grid-area: profile;
+    margin: 0;
+    align-self: stretch;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    min-height: 220px;
+  }
+  .route-me .page > .menu-a { grid-area: ma; margin: 0; }
+  .route-me .page > .menu-b { grid-area: mb; margin: 0; }
+  .route-me .page > .menu-c { grid-area: mc; margin: 0; }
+
+  /* ---------------- 家庭管理：左家庭卡 + 成员，右房间 ---------------- */
+  .route-family .page {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-areas:
+      "nav      nav"
+      "home     sh-rooms"
+      "sh-mem   rooms"
+      "mem      rooms"
+      "btn      rooms";
+    column-gap: 24px;
+    row-gap: 16px;
+    align-items: start;
+    max-width: 1040px;
+  }
+  .route-family .page > .nav { grid-area: nav; }
+  .route-family .page > .home-card { grid-area: home; margin: 0; align-self: stretch; }
+  .route-family .page > .sh-mem { grid-area: sh-mem; margin: 8px 0 0; }
+  .route-family .page > .mem-list { grid-area: mem; margin: 0; }
+  .route-family .page > .sh-rooms { grid-area: sh-rooms; margin: 8px 0 0; }
+  .route-family .page > .rooms-list { grid-area: rooms; margin: 0; }
+  .route-family .page > .btn-wrap { grid-area: btn; margin: 8px 0 0; }
+}
+
+/* ==========================================================================
+   ≥1200 · 电脑宽屏：侧栏展开
+   ========================================================================== */
+@media (min-width: 1200px) {
+  :root { --rail: 240px; }
+
+  .sidebar { align-items: stretch; padding: 26px 16px 20px; }
+
+  .sb-brand { justify-content: flex-start; gap: 12px; padding: 0 6px; }
+  .sb-brand-text { display: block; line-height: 1.15; }
+  .sb-brand-text b { display: block; font-size: 22px; font-weight: 700; letter-spacing: .1em; color: #FFF8EA; }
+  .sb-brand-text em { display: block; font-style: normal; font-size: 10px; letter-spacing: .16em; color: rgba(247, 241, 227, .5); margin-top: 3px; }
+
+  .sb-home {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    margin-top: 26px;
+    padding: 11px 12px;
+    border-radius: 18px;
+    background: rgba(255, 255, 255, .07);
+    text-align: left;
+    transition: background .2s;
+  }
+  .sb-home-ic { display: grid; place-items: center; font-size: 19px; color: #F7D9A4; flex: none; }
+  .sb-home-text { min-width: 0; }
+  .sb-home-text b { display: block; font-size: 13.5px; font-weight: 600; color: #FFF8EA; }
+  .sb-home-text small { display: flex; align-items: center; gap: 6px; font-size: 11px; color: rgba(247, 241, 227, .58); margin-top: 3px; }
+  .sb-home-text small i { width: 6px; height: 6px; border-radius: 50%; background: #7FE0A8; box-shadow: 0 0 0 3px rgba(127, 224, 168, .18); flex: none; }
+
+  .sb-label { display: block; margin: 26px 12px 8px; font-size: 10.5px; font-weight: 600; letter-spacing: .18em; color: rgba(247, 241, 227, .42); }
+
+  .sb-nav { align-items: stretch; margin-top: 0; gap: 6px; }
+  .sb-item {
+    flex-direction: row;
+    justify-content: flex-start;
+    gap: 12px;
+    height: 48px;
+    padding: 0 14px;
+    border-radius: 16px;
+    font-size: 14.5px;
+  }
+  .sb-item .sb-ic { font-size: 20px; }
+
+  .sb-foot { align-items: stretch; gap: 12px; }
+  .sb-hub { display: flex; align-items: center; gap: 10px; padding: 11px 13px; border-radius: 16px; background: rgba(127, 224, 168, .08); }
+  .sb-hub-dot { width: 8px; height: 8px; border-radius: 50%; background: #7FE0A8; box-shadow: 0 0 0 4px rgba(127, 224, 168, .14); flex: none; }
+  .sb-hub b { display: block; font-size: 12.5px; font-weight: 600; color: rgba(255, 248, 234, .92); }
+  .sb-hub small { display: block; font-size: 10.5px; color: rgba(247, 241, 227, .5); margin-top: 2px; }
+
+  .sb-user { justify-content: flex-start; gap: 10px; padding: 6px 8px; text-align: left; transition: background .2s; }
+  .sb-user-text { display: block; flex: 1; min-width: 0; }
+  .sb-user-text b { display: block; font-size: 13.5px; font-weight: 600; color: #FFF8EA; }
+  .sb-user-text small { display: block; font-size: 11px; color: rgba(247, 241, 227, .52); margin-top: 2px; }
+  .sb-user-chev { display: grid; place-items: center; font-size: 16px; color: rgba(247, 241, 227, .4); }
+
+  /* 宽屏栏位微调 */
+  .route-home .home-cols { grid-template-columns: minmax(0, 1fr) 340px; }
+  .route-smart .scene-list { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .route-ecosystems .eco-list { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .route-devices #dev-list { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+/* 首页主栏足够宽时（电脑宽屏），温度卡切换为横向排布：左温度 + 右三项统计 */
+@container (min-width: 660px) {
+  .route-home .hero {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 28px;
+    align-items: center;
+    padding: 22px 26px;
+  }
+  .route-home .hero-top { grid-column: 1 / -1; }
+  .route-home .hero-main { grid-column: 1; margin-top: 20px; }
+  .route-home .hero-stats {
+    grid-column: 2;
+    margin-top: 20px;
+    padding-top: 0;
+    padding-left: 26px;
+    border-top: none;
+    border-left: 1px solid rgba(255, 255, 255, .12);
+    align-self: stretch;
+    align-items: center;
+  }
+  .route-home .hero-stats .hstat + .hstat { padding-left: 22px; }
+  .route-home .hero-stats .hstat em { white-space: nowrap; }
+}
+
+/* ==========================================================================
+   指针设备悬停反馈（触屏不生效）
+   ========================================================================== */
+@media (hover: hover) and (min-width: 768px) {
+  .sb-item:hover { color: #FFF8EA; background: rgba(255, 255, 255, .07); }
+  .sb-item.active:hover { color: #143A2B; background: #FFF8EA; }
+  .sb-home:hover { background: rgba(255, 255, 255, .11); }
+  .sb-user:hover { background: rgba(255, 255, 255, .07); }
+
+  .room-card:hover,
+  .qcard:hover,
+  .scene-card:hover,
+  .cam-card:hover,
+  .eco-card:hover,
+  .eco-tile:hover,
+  .ch-card:not(.empty):hover { transform: translateY(-2px); box-shadow: 0 18px 32px -16px rgba(27, 38, 32, .3); }
+
+  .drow:hover,
+  .menu-row:hover { background: rgba(31, 90, 67, .045); }
+  .nav-btn:hover, .round-btn:hover { background: #FFFDF8; }
+  .btn:hover { filter: brightness(1.04); }
+  .btn.ghost:hover { background: rgba(31, 90, 67, .06); }
+  .btn.dashed:hover { background: rgba(31, 90, 67, .05); }
+  .tab:hover, .cat:hover, .chip-btn:hover, .mode-btn:hover, .preset:hover { background: rgba(31, 90, 67, .06); }
+  .sec-more:hover { color: var(--pine); }
+}

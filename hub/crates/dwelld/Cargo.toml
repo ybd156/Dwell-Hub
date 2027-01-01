@@ -1,0 +1,36 @@
+[package]
+name = "dwelld"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "dwelld"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+async-trait.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+dwell-core = { path = "../dwell-core" }
+dwell-store = { path = "../dwell-store" }
+dwell-api = { path = "../dwell-api" }
+dwell-xiaomi = { path = "../dwell-xiaomi" }
+dwell-midea = { path = "../dwell-midea" }
+dwell-gree = { path = "../dwell-gree" }
+dwell-sim = { path = "../dwell-sim" }
+dwell-account = { path = "../dwell-account" }
+dwell-camera = { path = "../dwell-camera" }
+hex = "0.4.3"
+uuid.workspace = true
+
+[dev-dependencies]
+dwell-account = { path = "../dwell-account", features = ["test-support"] }
+axum = "0.8.9"
+rcgen = "0.14.7"
