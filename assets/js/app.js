@@ -60,6 +60,7 @@
   function watchOAuth(b) {
     stopOAuthPoll(b);
     b.oauthBaseline = xiaomiBindSig(QJ.live.accounts);
+    var changedAt = 0;
     b.oauthTimer = setInterval(function () {
       if (QJS.bind !== b || !b.oauthUrl || !b.oauthAuto) { stopOAuthPoll(b); return; }
       QJ.live.peekAccounts().then(function (list) {
@@ -67,6 +68,11 @@
         if (xiaomiBindSig(list) === b.oauthBaseline) return;
         var xb = list.filter(function (a) { return a.ecosystem === 'xiaomi'; }).sort(function (a, c) { return (c.bound_at || 0) - (a.bound_at || 0); })[0];
         if (!xb) return;
+        if (xb.status !== 'active') {
+          // 授权已经写入，但适配器可能还在连接（云端模式通常几百毫秒内连上）。先等它变成 active，再决定是否补 IP。
+          if (!changedAt) { changedAt = Date.now(); toast('授权完成 · 正在连接家庭中枢…'); }
+          if (Date.now() - changedAt < 20000) return;
+        }
         stopOAuthPoll(b);
         b.oauthUrl = ''; b.oauthCode = ''; b.oauthState = ''; b.oauthFlow = ''; b.oauthAuto = false;
         b.account = xb.account || '米家账号';

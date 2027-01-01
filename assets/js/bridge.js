@@ -51,6 +51,7 @@
     camerasLoaded: false,
     camerasError: '',
     displayPrefs: {},               // 设备 id -> 'split' | 'merged'（中枢持久化；仅多路开关有意义）
+    rawDevices: [],                 // 后端原始设备快照（用于房间归属重建；与展示列表分开）
     realDevices: null,              // 后端真实设备列表（合并视角）；QJ.store.devices 可能是拆分后的展示列表
     splitCache: {},                 // 拆分出的虚拟设备 id -> 设备对象（保持引用稳定）
     // 中枢持久化的应用状态（场景/自动化/安防/消息）；连接前保持为空
@@ -116,6 +117,7 @@
   // 按后端快照里的 room_id / room_name 重建 QJ.ROOMS（原地替换，保持其他模块持有的数组引用）。
   function syncLiveRooms(devices) {
     var byKey = {}, order = [];
+    live.roomOf = {};
     devices.forEach(function (b) {
       if (!b || !b.id) return;
       var rid = b.room_id == null ? '' : String(b.room_id).trim();
@@ -313,7 +315,8 @@
     live.homeName = (snap.home && snap.home.name) || live.homeName || '';
     if (snap.seq != null) live.seq = Math.max(live.seq, snap.seq);
     live.displayPrefs = snap.display_prefs || {};
-    syncLiveRooms(snap.devices);
+    live.rawDevices = snap.devices.filter(function (b) { return b && b.id; });
+    syncLiveRooms(live.rawDevices);
     var next = [];
     var seen = {};
     snap.devices.forEach(function (b) {
@@ -1058,8 +1061,13 @@
       case 'online_changed': {
         var id = msg.device_id || (msg.patch && msg.patch.device_id);
         var on = msg.online != null ? msg.online : (msg.patch && msg.patch.online);
-        var d = QJ.getDevice(id);
+        var baseId = String(id || '').split('~')[0];
+        var d = QJ.getDevice(id) || QJ.getDevice(baseId);
         if (d) { d.offline = !on; if (msg.ts) d.updated_at = msg.ts; notify(); }
+        (live.realDevices || []).forEach(function (x) {
+          if (x.id === id || x.id === baseId) { x.offline = !on; if (msg.ts) x.updated_at = msg.ts; }
+        });
+        if (String(id || '').indexOf('~') >= 0) { rebuildDisplay(); notify(); }
         scheduleAppRefresh();
         break;
       }
@@ -1068,17 +1076,25 @@
         if (dev && dev.id) {
           live.props[dev.id] = dev.properties || {};
           live.raw[dev.id] = viewOf(dev.type, dev.properties || {});
-          var ex = QJ.getDevice(dev.id);
+          // 同步原始设备列表并按真实房间重建房间；否则首帧快照为空时后续增量设备会落到不存在的房间。
+          var ri = live.rawDevices.findIndex(function (x) { return x.id === dev.id; });
+          if (ri >= 0) live.rawDevices[ri] = dev; else live.rawDevices.push(dev);
+          syncLiveRooms(live.rawDevices);
+          if (!live.realDevices) live.realDevices = [];
+          var ex = live.realDevices.find(function (x) { return x.id === dev.id; });
           if (ex) { var fresh = mapBackend(dev); Object.keys(fresh).forEach(function (k) { ex[k] = fresh[k]; }); }
-          else { QJ.store.devices.push(mapBackend(dev)); }
+          else { live.realDevices.push(mapBackend(dev)); }
+          rebuildDisplay();
           notify();
         }
         break;
       }
       case 'device_removed': {
         var rid = msg.device_id || (msg.patch && msg.patch.device_id);
-        var idx = QJ.store.devices.findIndex(function (x) { return x.id === rid; });
-        if (idx >= 0) QJ.store.devices.splice(idx, 1);
+        live.rawDevices = (live.rawDevices || []).filter(function (x) { return x.id !== rid; });
+        live.realDevices = (live.realDevices || []).filter(function (x) { return x.id !== rid; });
+        syncLiveRooms(live.rawDevices);
+        rebuildDisplay();
         delete live.props[rid]; delete live.raw[rid]; delete live.pending[rid];
         notify();
         break;

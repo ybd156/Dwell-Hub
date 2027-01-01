@@ -145,6 +145,12 @@ fn view_of(b: &StoredBinding) -> AccountBindingView {
         cloud_devices: b
             .devices
             .iter()
+            // 米家中枢网关本身不是可控制设备，云端清单里只展示真实设备与多路开关子通道。
+            .filter(|d| {
+                d.model.as_deref() != Some("xiaomi.gateway.hub1")
+                    && d.kind.as_str() != "hub"
+                    && !d.device_id.starts_with("xiaomi:hub")
+            })
             .map(|d| dwell_api::CloudDeviceView {
                 device_id: d.device_id.clone(),
                 name: d.name.clone(),
@@ -1311,7 +1317,14 @@ async fn attach_xiaomi(
 ) -> Result<(), AppError> {
     if hub.has_eco(Eco::Mijia) {
         // 适配器已挂载（后台会持续重连）：只按真实健康状态更新绑定，不把“已创建”当成“已连接”。
-        let health = hub.eco_health(Eco::Mijia);
+        // 云端模式/本地模式刚挂载时后台任务可能还在启动，给一点连接时间，避免授权完成后误报“需要补中枢 IP”。
+        let wait_ms = env_u64("DWELL_XIAOMI_CONNECT_WAIT_MS", 6000).min(30000);
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(wait_ms);
+        let mut health = hub.eco_health(Eco::Mijia);
+        while !health.as_ref().map(|h| h.connected).unwrap_or(false) && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            health = hub.eco_health(Eco::Mijia);
+        }
         if health.as_ref().map(|h| h.connected).unwrap_or(false) {
             stored.status = "active".into();
             stored.note = None;
@@ -2512,6 +2525,46 @@ mod tests {
         assert!(view.last_renewed_at.is_some());
         assert_eq!(calls.load(Ordering::SeqCst), 2, "一次授权换取 + 一次刷新");
         server.abort();
+    }
+
+    #[test]
+    fn xiaomi_cloud_view_hides_gateway_but_keeps_devices_and_channels() {
+        let dev = |id: &str, name: &str, kind: &str, model: Option<&str>| StoredDevice {
+            device_id: id.into(),
+            name: name.into(),
+            kind: kind.into(),
+            model: model.map(str::to_string),
+            ip: None,
+            port: None,
+            room_id: None,
+            room_name: None,
+            encryption: None,
+            has_key: false,
+            connected: true,
+        };
+        let binding = StoredBinding {
+            ecosystem: "xiaomi".into(),
+            account: "小米账号".into(),
+            region: "cn".into(),
+            bound_at: 1,
+            status: "active".into(),
+            note: None,
+            devices: vec![
+                dev("1072912151", "Xiaomi 中枢网关", "hub", Some("xiaomi.gateway.hub1")),
+                dev("557975889", "吸顶灯", "light", Some("babai.switch.bb103s")),
+                dev("557975889.s2", "灯带", "light", Some("babai.switch.bb103s")),
+            ],
+            auto_renew: true,
+            expires_at: None,
+            cert_expires_at: None,
+            last_renewed_at: None,
+            renew_error: None,
+            cloud_home_id: None,
+            prev_status: None,
+        };
+        let view = view_of(&binding);
+        let ids: Vec<_> = view.cloud_devices.iter().map(|d| d.device_id.as_str()).collect();
+        assert_eq!(ids, vec!["557975889", "557975889.s2"]);
     }
 
 }
