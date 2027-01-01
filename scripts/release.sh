@@ -59,4 +59,45 @@ for f in "$UPD" "$UPD.sha256" "$FPK" "$FPK.sha256"; do
   echo "    已上传 $name"
 done
 rm -f /tmp/dwell-upload.json
+
+# 只保留最新版本：新版本发布成功后，删除其它 Release 及对应的 v* 标签。
+echo "==> 清理旧版本 Release 与标签"
+DWELL_PRUNE_TOKEN="$TOKEN" python3 - "$REPO" "$REL_ID" "$TAG" <<'PY'
+import json, os, sys, urllib.error, urllib.request
+repo, keep_id, keep_tag = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+token = os.environ["DWELL_PRUNE_TOKEN"]
+op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+def call(method, url):
+    req = urllib.request.Request(url, method=method, headers={
+        "Authorization": "Bearer " + token,
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "dwell-release",
+    })
+    try:
+        with op.open(req, timeout=60) as r:
+            body = r.read()
+            return json.loads(body) if body else None
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None
+        sys.exit(f"清理旧版本失败：{method} {url} -> HTTP {e.code} {e.read().decode()[:300]}")
+
+base = f"https://api.github.com/repos/{repo}"
+for rel in call("GET", base + "/releases?per_page=100") or []:
+    if rel["id"] == keep_id:
+        continue
+    call("DELETE", f"{base}/releases/{rel['id']}")
+    print(f"    已删除 Release {rel['tag_name']}（id {rel['id']}）")
+
+for ref in call("GET", base + "/git/matching-refs/tags/v") or []:
+    tag = ref["ref"].split("/tags/", 1)[1]
+    if tag != keep_tag:
+        call("DELETE", f"{base}/git/refs/tags/{tag}")
+        print(f"    已删除标签 {tag}")
+PY
+git tag -l 'v*' | while IFS= read -r old_tag; do
+  [ "$old_tag" = "$TAG" ] || git tag -d "$old_tag" >/dev/null
+done
+
 echo "==> 完成：https://github.com/$REPO/releases/tag/$TAG"
