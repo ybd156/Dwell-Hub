@@ -334,6 +334,22 @@ pub trait HubBackend: Send + Sync + 'static {
         Err(AppError::Unsupported("backend does not support updates".into()))
     }
 
+    // ------------------------------------------------------------------
+    // 成员访问策略（飞牛统一网关接入后的普通成员权限）。
+    // ------------------------------------------------------------------
+
+    /// 普通飞牛成员的访问策略；默认只读。
+    fn member_policy(&self) -> crate::auth::MemberPolicy {
+        crate::auth::MemberPolicy::Readonly
+    }
+
+    /// 保存普通成员访问策略（仅管理员可调用，由 API 层保证）。
+    fn set_member_policy(&self, _policy: crate::auth::MemberPolicy) -> Result<(), AppError> {
+        Err(AppError::Unsupported(
+            "backend does not support member access policy".into(),
+        ))
+    }
+
     /// 启动生态 OAuth 授权（当前仅小米米家）。
     async fn start_account_oauth(&self, _req: OAuthStartRequest) -> Result<OAuthStartView, AppError> {
         Err(AppError::Unsupported(

@@ -45,7 +45,8 @@
 
 - 首页、房间、设备列表、设备详情（灯光 / 空调 / 热水器 / 窗帘 / 插座 / 开关 / 传感器 / 摄像头）、智能（场景与自动化）、安防、能源、消息中心、我的、家庭管理、生态接入、账号绑定、添加设备、摄像头实时页。
 - 摄像头实时页：实时画面、云台、预置位、多通道切换、录像列表与回放、按住说话对讲、重新探测。
-- 能源页如实显示「用电计量尚未接入」，不展示示例数字；NVR 整机、多成员权限、录像按时间段检索尚未接入。
+- 能源页如实显示「用电计量尚未接入」，不展示示例数字；NVR 整机、录像按时间段检索尚未接入。
+- 飞牛网关模式下按飞牛账号区分身份：管理员拥有全部权限；普通成员由管理员在「家庭管理 → 飞牛成员权限」设为禁止访问 / 只读 / 可控制设备，只读成员页面不显示控制入口，后端同时校验写操作。
 - 首次配置引导：全新安装且没有设备、账号、摄像头时弹出三步引导（欢迎 → 家庭信息与自动更新开关 → 完成），已有数据的升级用户不受影响。
 - 系统更新页（我的 → 系统更新）：当前版本、检查更新、更新说明、下载进度、自动更新开关与完整更新记录。
 
@@ -58,7 +59,7 @@
         │  HTTP REST /api/v1/*      WebSocket /api/v1/ws
         ▼
 ┌──────────────────────────── dwelld ────────────────────────────┐
-│  dwell-api    axum 路由 / WS 广播 / 静态托管（无认证，仅可信局域网）│
+│  dwell-api    axum 路由 / WS 广播 / 静态托管 / 网关身份与成员权限    │
 │  dwelld::Hub  设备影子 ← 事件泵 ← 适配器      命令 → 适配器        │
 │               └─ 持久化：dwell-store（SQLite WAL + 凭证加密）      │
 │  dwell-xiaomi  MIPS TLV + mTLS MQTT5 + mDNS + proxy/*           │
@@ -81,7 +82,7 @@ cargo build -p dwelld --offline
 # 浏览器打开 http://localhost:8787/
 ```
 
-- 默认监听 `127.0.0.1:8787`；`--bind 0.0.0.0:8787` 可让局域网访问，但**接口无认证、无 TLS，只应在可信局域网使用**。
+- 默认监听 `127.0.0.1:8787`；`--bind 0.0.0.0:8787` 可让局域网访问，但**独立 TCP 模式不做身份校验、无 TLS，只应在可信局域网使用**。装在飞牛 fnOS 上时由统一网关鉴权（见下文「飞牛 OS 安装与版本发布」）。
 - `--sim` 时 `/api/v1/health` 返回 `simulated:true`，页面标注「模拟中枢 · 非真机」。
 - Windows 可双击 `start-hub.cmd`（默认通过 WSL 发行版 `Ubuntu` 的 `/root/dwell-hub/scripts/serve-sim.sh` 启动，可用环境变量 `DWELL_HUB` 覆盖路径）。
 
@@ -101,7 +102,7 @@ cd hub && ./target/release/dwelld --config hub.json
 - 数据目录（`--data-dir` 或配置 `data_dir`，默认 `./data`）：`dwell.db` 与 `master.key`（0600）。**备份/迁移时两者一起带走**。
 - 只配置哪个生态就只启动哪个适配器；某个生态初始化失败只记 `warn` 并跳过。推荐直接在网页「我的 → 账号绑定」里绑定小米米家 / 格力+ / 美的美居，无需手写密钥。
 - 摄像头无需写进 `hub.json`，在「安防 → 添加摄像头」或 `POST /api/v1/cameras` 添加，配置存中枢本地。
-- 常见环境变量：`DWELL_MASTER_KEY`、`DWELL_FFMPEG`、`DWELL_STATIC_DIR`、`DWELL_BIND`、`DWELL_ROOT`、`DWELL_XIAOMI_*`、`DWELL_GREE_API_BASE`、`DWELL_ACCOUNT_RENEW_TICK_SECS`。
+- 常见环境变量：`DWELL_MASTER_KEY`、`DWELL_FFMPEG`、`DWELL_STATIC_DIR`、`DWELL_BIND`、`DWELL_ROOT`、`DWELL_XIAOMI_*`、`DWELL_GREE_API_BASE`、`DWELL_ACCOUNT_RENEW_TICK_SECS`、`DWELL_GATEWAY_SOCKET`、`DWELL_GATEWAY_PREFIX`、`DWELL_PLATFORM`。
 
 ## 4. 接口速览
 
@@ -112,6 +113,8 @@ cd hub && ./target/release/dwelld --config hub.json
 | GET | `/health` · `/snapshot` · `/devices` · `/devices/{id}` | 健康检查、全量快照、设备列表、单台设备 |
 | GET / POST | `/setup`、`/setup/complete` | 首次配置引导状态；提交家庭名称、时区、自动更新开关 |
 | GET / POST / PUT | `/update`、`/update/check`、`/update/apply`、`/update/settings`、`/update/changelog` | 在线更新状态、手动检查、下载校验并安装、自动更新开关、内置更新记录 |
+| GET | `/auth/me` | 当前访问身份：来源、uid、用户名、是否管理员、成员策略与可执行权限 |
+| GET / PUT | `/access` | 查看 / 设置普通飞牛成员的访问策略（`denied` / `readonly` / `control`，仅管理员可写） |
 | GET | `/adapters` | 各生态适配器连接状态 |
 | POST | `/devices/{id}/commands` | 下发能力命令，同步返回 `Ack` |
 | WS | `/ws` | 首帧 `snapshot`，随后推送 `RegistryEvent`，慢消费者收到 `resync` |
@@ -123,10 +126,13 @@ cd hub && ./target/release/dwelld --config hub.json
 
 应用层校验失败返回 `422`，不存在返回 `404`，摄像头不支持的操作返回 `501`，连接/鉴权/协议失败返回 `502`。
 
+**网关模式**（`--gateway-socket` 或 `DWELL_PLATFORM=fnos`）：只监听 Unix Socket、不开放 TCP；对外路径统一带前缀 `/app/dwellhub`（`/app/dwellhub` 308 到 `/app/dwellhub/`），身份取自飞牛网关注入的 `X-Trim-Userid` / `X-Trim-Username` / `X-Trim-Isadmin`，不读取客户端自报的用户 id。无身份返回 `401`，策略不允许返回 `403`。普通成员只读可访问快照、设备、应用状态与 WS；可控制设备额外允许下发命令、执行场景、切换安防与标记消息已读；账号绑定、摄像头管理、系统更新、成员策略仅管理员可用。
+
 ### 飞牛 OS 安装与版本发布
 
-- **应用包**：`scripts/build-fnos.sh` 构建 `dist/dwellhub_<版本>_x86.fpk`（`fnpack` 存在时用其打包，否则为同布局的 tar.gz 归档）。安装后由 `cmd/main` 守护 `dwelld`，数据位于应用数据目录（`TRIM_PKGVAR`），端口 8787；卸载默认保留数据。
-- **版本号**：`年份.月份.日.第几次修改`，如 `2027.01.01.1`。Cargo 写作 `2027.1.1+1`，`dwelld --version`、`/api/v1/health` 与页面展示统一为四位格式。
+- **应用包**：`scripts/build-fnos.sh` 构建 `dist/dwellhub_<版本>_x86.fpk`（`fnpack` 存在时用其打包，否则为同布局的 tar.gz 归档）。安装后由 `cmd/main` 守护 `dwelld`，数据位于应用数据目录（`TRIM_PKGVAR`），卸载默认保留数据。
+- **飞牛账号认证**：应用声明 `gatewayPrefix=/app/dwellhub`、`gatewaySocket=app.sock`、`allUsers=true`，由飞牛统一网关校验登录态并注入 `X-Trim-*` 身份头，应用不保存飞牛密码、也不提供独立注册登录。管理员在页面「家庭管理 → 飞牛成员权限」或 `PUT /api/v1/access` 设置普通成员策略；默认只读。只有显式设置 `DWELL_FNOS_BIND` 时才改回 TCP 监听。
+- **版本号**：`年份.月份.日.第几次修改`，如 `2027.01.01.2`。Cargo 写作 `2027.1.1+2`，`dwelld --version`、`/api/v1/health` 与页面展示统一为四位格式。
 - **发布**：先在 `CHANGELOG.md` 顶部写 `## [新版本号] - 日期` 说明，改 `hub/Cargo.toml` 的 workspace 版本，提交后执行 `GITHUB_TOKEN=… scripts/release.sh`。脚本会上传 `dwell-hub-<版本>-linux-x86_64.tar.gz`、`.sha256`、`.fpk`、`.sha256`，并把 CHANGELOG 小节作为 Release 说明。
 - **自动更新**：默认开启，启动 20 秒后首次检查、此后每 6 小时一次；发现新版本自动下载、校验 SHA-256、替换二进制与前端资源并重启（飞牛包内以退出码 75 通知守护进程拉起）。GitHub API 匿名限流时回退到 `releases/latest` 跳转与原始 `CHANGELOG.md`。
 
@@ -175,7 +181,7 @@ tools/                      前端冒烟/交互回归/宽屏巡检/截图脚本�
 
 ```bash
 cd hub && source ./env.sh
-cargo test --workspace --offline          # 311 passed, 0 failed, 2 ignored
+cargo test --workspace --offline          # 318 passed, 0 failed, 2 ignored
 cargo clippy --workspace --all-targets -- -D warnings
 cargo build --release -p dwelld
 
@@ -194,14 +200,15 @@ node tools/wide.mjs       # 宽屏巡检
 
 ## 7. 已知边界
 
-- **无认证、无 TLS、无账号体系**：只适合可信局域网；远程访问请用 Tailscale/WireGuard，不要把 8787 直接映射公网。
+- **认证依赖飞牛统一网关**：网关模式下应用只监听 Unix Socket，身份完全来自网关注入的 `X-Trim-*` 头，没有自己的密码体系；独立 TCP 模式仍不做身份校验、无 TLS，只适合可信局域网。远程访问不要把 8787 直接映射公网。
+- **网关接入验证范围**：已用真实 Unix Socket + 模拟 `X-Trim-*` 头的网关代理验证路由、身份、只读/可控制/禁止访问矩阵与前端页面；尚未在真实飞牛 fnOS 设备上经官方网关端到端验证（`app/ui/config` 与网关转发细节以实际系统版本为准）。
 - **能源计量未接入**：只有热水器上报 `power_w`，没有真实电量统计，能源页如实显示未接入。
 - **摄像头未经真实 IPC 硬件验证**：协议栈由单元/集成测试与回环覆盖；厂商 ONVIF 方言、H.265 转码延迟、RTSP 回传通道兼容性、国标注册网络可达性待真机核对。NVR 整机、按时间段检索录像、国标语音广播未接入。
 - **账号验证范围**：小米 OAuth / 证书签发 / mTLS / 设备同步与属性读取已在真实账号与真中枢验证；美的云登录、密钥拉取、局域网发现与部分设备连接已验证；格力云登录与设备列表已验证，真机控制仍待验证。自动续期到期轮换与长期稳定性待观察。
 - **适配器离线测试主要基于回环模拟网关**：模拟网关通过 ≠ 全型号真机验证通过；各 crate README 有逐条 `UNVERIFIED` 清单。
 - **只实现三生态**：不含涂鸦、水星私有云协议、ESP32 自研设备；不含推送；米家不支持蓝牙单点、红外、虚拟设备与多模网关路径；格力不做云 MQTT/红外；美的定时器等未做。
 - **自动化**：触发器只有定时与传感器属性比较，不支持安防模式变化、地理围栏、延时/多条件组合；进程关闭期间错过的规则不会补跑。
-- **前端**：多成员权限、邀请、添加设备虚拟配网等仍是原型交互；页面不提供离线演示模式。
+- **前端**：成员策略只区分管理员 / 普通成员三档，不含邀请与更细的按房间、按设备授权；添加设备虚拟配网仍是原型交互；页面不提供离线演示模式。
 - **在线更新**：需要中枢能访问 github.com / api.github.com / raw.githubusercontent.com；只支持 x86_64 Linux 的 tar.gz 更新包，系统需有 `tar`。`.fpk` 在未安装官方 `fnpack` 的环境下以同布局 tar.gz 归档，上架飞牛应用中心前仍需用官方 `fnpack` 校验签名与权限。
 
 ## 8. 相关文档

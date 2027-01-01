@@ -17,10 +17,23 @@
   var QJ = window.QJ;
   if (!QJ) return;
 
+  /* 飞牛统一网关把应用挂载在 /app/dwellhub/ 前缀下；独立运行（http://host:8787/）时前缀为空。
+     所有接口、快照图、录像、对讲与实时推送都必须带同一前缀，否则会被网关路由到别处。 */
+  var APP_BASE = (function () {
+    var p = (location.pathname || '/').replace(/\/+$/, '');
+    return p.indexOf('/app/') === 0 ? p : '';
+  })();
+  function apiUrl(path) {
+    if (typeof path === 'string' && path.charAt(0) === '/' && path.indexOf('/api/') === 0) return APP_BASE + path;
+    return path;
+  }
+
   var live = {
     mode: 'connecting',            // connecting | live | offline
     version: null,
-    simulated: false,              // 后端是否为 --sim 模拟家居（/health.simulated），true 时绝不可标成真机在线
+    simulated: false,
+    auth: null,                    // /api/v1/auth/me：当前账号与权限（飞牛网关模式）
+    authLoaded: false,              // 后端是否为 --sim 模拟家居（/health.simulated），true 时绝不可标成真机在线
     wsState: 'idle',               // idle | connecting | open | closed
     lastError: '',
     seq: 0,
@@ -153,6 +166,7 @@
 
   function fetchJSON(url, opts, timeout) {
     opts = opts || {};
+    url = apiUrl(url);
     var ctrl = null, timer = null;
     try { if (typeof AbortController !== 'undefined') { ctrl = new AbortController(); opts.signal = ctrl.signal; } } catch (e) { ctrl = null; }
     if (ctrl) timer = setTimeout(function () { try { ctrl.abort(); } catch (e) { /* noop */ } }, timeout || 5000);
@@ -652,6 +666,7 @@
   };
   /* ---------------- 摄像头（ONVIF / RTSP / GB28181） ---------------- */
   function refreshCameras() {
+    if (live.auth && live.auth.can_admin === false) return Promise.resolve();
     return fetchJSON('/api/v1/cameras', {}, 6000).then(function (r) {
       if (r.ok && Array.isArray(r.body)) { live.cameras = r.body; live.camerasLoaded = true; live.camerasError = ''; }
       else { live.camerasError = apiMessage(r); }
@@ -735,11 +750,12 @@
     }).catch(function (err) { return { ok: false, message: String((err && err.message) || err), list: [] }; });
   };
   live.cameraRecordingUrl = function (id, segId) {
-    return '/api/v1/cameras/' + encodeURIComponent(id) + '/recordings/' + encodeURIComponent(segId) + '/file';
+    return apiUrl('/api/v1/cameras/' + encodeURIComponent(id) + '/recordings/' + encodeURIComponent(segId) + '/file');
   };
 
   live.runScene = function (id) {
     if (live.mode !== 'live') return Promise.resolve(null);
+    if (!canControl()) { denyControl(); return Promise.resolve(null); }
     return fetchJSON('/api/v1/app/scenes/' + encodeURIComponent(id) + '/run', { method: 'POST' }, 15000).then(function (r) {
       if (r.ok && r.body) { refreshSnapshot(); refreshApp(); return r.body; }
       toastError('执行失败', apiMessage(r)); return null;
@@ -747,6 +763,7 @@
   };
   live.setSecurity = function (mode) {
     if (live.mode !== 'live') return Promise.resolve(null);
+    if (!canControl()) { denyControl(); return Promise.resolve(null); }
     return sendJSON('PUT', '/api/v1/app/security', { mode: mode }).then(function (r) {
       if (r.ok && r.body) { applyAppState(r.body); return r.body; }
       toastError('切换失败', apiMessage(r)); refreshApp(); return null;
@@ -766,12 +783,33 @@
   };
   live.markRead = function (id) {
     if (live.mode !== 'live') return Promise.resolve(null);
+    if (!canControl()) { denyControl(); return Promise.resolve(null); }
     return sendJSON('POST', '/api/v1/app/messages/read', id ? { id: id } : {}).then(function (r) {
       if (r.ok && r.body) { applyAppState(r.body); return r.body; }
       toastError('操作失败', apiMessage(r)); return null;
     }).catch(function (err) { toastError('操作失败', String((err && err.message) || err)); return null; });
   };
   live.markAllRead = function () { return live.markRead(null); };
+  live.refreshAuth = function () {
+    if (live.mode !== 'live') return Promise.resolve(null);
+    return fetchJSON('/api/v1/auth/me', {}, 5000).then(function (r) {
+      if (r.ok && r.body) { live.auth = r.body; live.authLoaded = true; notify(); return r.body; }
+      return live.auth;
+    }).catch(function () { return live.auth; });
+  };
+  // 管理员设置普通飞牛成员的访问策略：denied | readonly | control
+  live.setMemberPolicy = function (policy) {
+    if (live.mode !== 'live') return Promise.resolve(false);
+    return sendJSON('PUT', '/api/v1/access', { member_policy: policy }).then(function (r) {
+      if (r.ok && r.body) {
+        if (live.auth) live.auth.member_policy = r.body.member_policy;
+        notify();
+        return true;
+      }
+      toastError('保存失败', apiMessage(r)); return false;
+    }).catch(function (err) { toastError('保存失败', String((err && err.message) || err)); return false; });
+  };
+
   live.createFromTemplate = function (tpl) {
     if (live.mode !== 'live') return Promise.resolve(null);
     var build = tpl && LIVE_TPL[tpl.key];
@@ -882,9 +920,15 @@
     return step();
   }
 
+  function canControl() { return !live.auth || live.auth.can_control !== false; }
+  function denyControl() {
+    if (hooks.toast) hooks.toast('当前账号为只读成员，无权控制设备', true);
+  }
+
   // 由 data.js 的 save() 在每次本地变更后调用
   function onLocalSave() {
     if (live.mode !== 'live') return;
+    if (!canControl()) { denyControl(); scheduleResync(); return; }
     QJ.store.devices.forEach(function (d) {
       if (!d || !d._live) return;
       // 拆分显示的虚拟通道：把这一路的开关状态映射成父设备的 power / power2 / power3 指令
@@ -1037,7 +1081,7 @@
     try { if (live.ws && live.ws.readyState <= 1) live.ws.close(); } catch (e) { /* noop */ }
     var proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     var ws;
-    try { ws = new WebSocket(proto + '//' + location.host + '/api/v1/ws'); } catch (e) { live.wsState = 'closed'; scheduleReconnect(); return; }
+    try { ws = new WebSocket(proto + '//' + location.host + apiUrl('/api/v1/ws')); } catch (e) { live.wsState = 'closed'; scheduleReconnect(); return; }
     live.ws = ws;
     live.wsState = 'connecting';
     ws.onopen = function () {
@@ -1069,25 +1113,34 @@
     live.simulated = !!(health && health.simulated);
     live.lastError = '';
     if (retryTimer) { clearInterval(retryTimer); retryTimer = null; }
-    // 先拉后端快照，再拉适配器与建立推送
-    fetchJSON('/api/v1/snapshot', {}, 5000).then(function (r) {
-      if (!r.ok || !r.body) throw new Error('snapshot ' + r.status);
-      applySnapshot(r.body);
-      return fetchJSON('/api/v1/adapters', {}, 4000).then(function (a) {
-        if (a.ok && Array.isArray(a.body)) applyAdapters(a.body);
-      }).catch(function () { /* 适配器状态稍后可重取 */ });
-    }).then(function () {
-      return fetchJSON('/api/v1/accounts', {}, 4000).then(function (a) {
-        if (a.ok && Array.isArray(a.body)) { live.accounts = a.body; live.accountsLoaded = true; applyChannelNames(); }
-      }).catch(function () { /* 账号列表稍后可重取 */ });
-    }).then(function () {
-      return fetchJSON('/api/v1/app', {}, 5000).then(function (r) {
-        if (r.ok && r.body) applyAppState(r.body);
-      }).catch(function () { /* 应用状态稍后由 WS 事件触发重取 */ });
-    }).then(function () {
-      return refreshCameras();
-    }).then(function () {
-      connectWS();
+    // 先确认当前账号与权限（飞牛网关模式由 X-Trim-* 身份头决定），再拉业务数据
+    fetchJSON('/api/v1/auth/me', {}, 5000).then(function (a) {
+      if (a.ok && a.body) { live.auth = a.body; live.authLoaded = true; }
+      if (live.auth && live.auth.can_view === false) {
+        // 账号被管理员设为「禁止访问」：停在无权限页，不请求任何业务数据
+        notify();
+        return null;
+      }
+      return fetchJSON('/api/v1/snapshot', {}, 5000).then(function (r) {
+        if (!r.ok || !r.body) throw new Error('snapshot ' + r.status);
+        applySnapshot(r.body);
+        return fetchJSON('/api/v1/adapters', {}, 4000).then(function (a) {
+          if (a.ok && Array.isArray(a.body)) applyAdapters(a.body);
+        }).catch(function () { /* 只读成员无权读适配器时忽略 */ });
+      }).then(function () {
+        if (live.auth && live.auth.can_admin === false) return;
+        return fetchJSON('/api/v1/accounts', {}, 4000).then(function (a) {
+          if (a.ok && Array.isArray(a.body)) { live.accounts = a.body; live.accountsLoaded = true; applyChannelNames(); }
+        }).catch(function () { /* 只读成员无权读账号时忽略 */ });
+      }).then(function () {
+        return fetchJSON('/api/v1/app', {}, 5000).then(function (r) {
+          if (r.ok && r.body) applyAppState(r.body);
+        }).catch(function () { /* 应用状态稍后由 WS 事件触发重取 */ });
+      }).then(function () {
+        return refreshCameras();
+      }).then(function () {
+        connectWS();
+      });
     }).catch(function (err) {
       // 健康检查通过但快照失败：视为未连接，继续重试
       live.mode = 'offline'; live.lastError = String((err && err.message) || err);
@@ -1166,5 +1219,7 @@
   };
 
   QJ.live = live;
+  QJ.apiUrl = apiUrl;
+  QJ.appBase = APP_BASE;
   probe();
 })();

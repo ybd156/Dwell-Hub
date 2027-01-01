@@ -17,6 +17,7 @@
 //! # }
 //! ```
 
+mod auth;
 mod backend;
 mod cam;
 mod config;
@@ -40,6 +41,7 @@ use tokio_util::sync::CancellationToken;
 use tower_http::cors::CorsLayer;
 use tower_http::services::{ServeDir, ServeFile};
 
+pub use auth::{AccessBody, AccessView, AuthMe, Identity, MemberPolicy};
 pub use backend::{
     AccountBindingView, AccountSyncResult, BindAccountRequest, BindAccountResult, CloudDeviceView, DeviceAddress, HubBackend,
     OAuthCompleteRequest, OAuthStartRequest, OAuthStartView, PendingDevice,
@@ -49,7 +51,7 @@ pub use dwell_camera::{
     GbConfig, GbPlatformInfo, LiveMsg, LiveSubscription, Protocol, PtzCommand, PtzPreset,
     RecordingSegment, TalkSession,
 };
-pub use config::ApiConfig;
+pub use config::{ApiConfig, GatewayConfig};
 pub use error::{ApiError, ErrorBody};
 pub use metrics::ApiMetrics;
 pub use setup::{SetupCompleteRequest, SetupStatus};
@@ -84,6 +86,9 @@ pub async fn serve(
     cfg: ApiConfig,
     shutdown: CancellationToken,
 ) -> Result<(), ApiError> {
+    if let Some(gateway) = cfg.gateway.clone() {
+        return serve_gateway(backend, cfg, gateway, shutdown).await;
+    }
     let addr = cfg.bind;
     let app = build_router(backend, cfg, shutdown.clone(), ApiMetrics::default());
     let listener = TcpListener::bind(addr).await?;
@@ -99,12 +104,76 @@ pub async fn serve(
     Ok(())
 }
 
+/// 飞牛统一网关模式：只监听 `gateway.socket_path` 的 Unix Socket，不开放任何 TCP 端口。
+#[cfg(unix)]
+async fn serve_gateway(
+    backend: Arc<dyn HubBackend>,
+    cfg: ApiConfig,
+    gateway: crate::GatewayConfig,
+    shutdown: CancellationToken,
+) -> Result<(), ApiError> {
+    use std::os::unix::fs::PermissionsExt;
+    use tokio::net::UnixListener;
+
+    if let Some(parent) = gateway.socket_path.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    // 清理上次异常退出遗留的 Socket 文件；正常退出时也会删除。
+    match tokio::fs::remove_file(&gateway.socket_path).await {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    let app = build_router(backend, cfg, shutdown.clone(), ApiMetrics::default());
+    let listener = UnixListener::bind(&gateway.socket_path)?;
+    // 仅 Socket 所有者与同组可连接；飞牛网关（root 或同包用户）可以访问，其他本机用户不能伪造身份头。
+    let _ = tokio::fs::set_permissions(&gateway.socket_path, std::fs::Permissions::from_mode(0o660)).await;
+    tracing::info!(
+        socket = %gateway.socket_path.display(),
+        prefix = %gateway.prefix,
+        "dwell-api listening on fnOS unified gateway socket (no TCP port opened)"
+    );
+    let signal = shutdown.clone();
+    let result = axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            signal.cancelled().await;
+        })
+        .await;
+    let _ = tokio::fs::remove_file(&gateway.socket_path).await;
+    result?;
+    tracing::info!("dwell-api gateway stopped");
+    Ok(())
+}
+
+#[cfg(not(unix))]
+async fn serve_gateway(
+    _backend: Arc<dyn HubBackend>,
+    _cfg: ApiConfig,
+    _gateway: crate::GatewayConfig,
+    _shutdown: CancellationToken,
+) -> Result<(), ApiError> {
+    Err(ApiError::Io(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "fnOS gateway unix socket is only supported on unix",
+    )))
+}
+
 fn build_router(
     backend: Arc<dyn HubBackend>,
     cfg: ApiConfig,
     shutdown: CancellationToken,
     metrics: ApiMetrics,
 ) -> Router {
+    let trust = match &cfg.gateway {
+        Some(g) => crate::auth::Trust::Gateway {
+            prefix: g.prefix.clone(),
+        },
+        None => crate::auth::Trust::Local,
+    };
+    let auth_layer = crate::auth::AuthLayerState {
+        trust,
+        backend: backend.clone(),
+    };
     let state = AppState {
         backend,
         started: Instant::now(),
@@ -114,6 +183,8 @@ fn build_router(
 
     let api_v1 = Router::new()
         .route("/health", get(rest::health))
+        .route("/auth/me", get(auth::me))
+        .route("/access", get(auth::get_access).put(auth::put_access))
         .route("/snapshot", get(rest::snapshot))
         .route("/devices", get(rest::list_devices))
         .route("/devices/{id}", get(rest::get_device))
@@ -200,7 +271,35 @@ fn build_router(
     if cfg.cors_permissive {
         app = app.layer(CorsLayer::permissive());
     }
-    app.layer(middleware::from_fn(access_log))
+    // 身份与权限：在路由之前校验身份并写入 Identity（路由匹配由内层 Router 完成）。
+    app = app.layer(middleware::from_fn_with_state(auth_layer, auth::gateway_auth));
+    let inner = app.layer(middleware::from_fn(access_log));
+
+    // 飞牛统一网关模式：网关转发的请求行保留公开前缀（如 /app/dwellhub/api/v1/health）。
+    // 必须在路由之前把整个应用挂到该前缀下——`nest` 会先剥离前缀再交给内层路由；
+    // 若只靠中间件改 URI，路由已经匹配完毕，带前缀的 API 会错误地落到静态页。
+    let Some(gateway) = cfg.gateway.as_ref() else {
+        return inner;
+    };
+    let prefix = gateway.prefix.clone();
+    let redirect_prefix = prefix.clone();
+    // 不带尾斜杠的入口重定向到带斜杠，保证页面内相对路径 assets/... 解析正确。
+    let redirect = get(move |axum::extract::OriginalUri(uri): axum::extract::OriginalUri| {
+        let base = redirect_prefix.clone();
+        async move {
+            let mut loc = format!("{base}/");
+            if let Some(q) = uri.query() {
+                loc.push('?');
+                loc.push_str(q);
+            }
+            axum::response::Redirect::permanent(&loc)
+        }
+    });
+    Router::new()
+        .route(&prefix, redirect)
+        .nest(&prefix, inner.clone())
+        // 兼容网关剥离前缀后再转发的部署：无前缀请求直接交给同一个内层应用。
+        .fallback_service(inner)
 }
 
 /// 请求日志中间件：只记录方法、路径（不含查询串）、状态码与耗时，不读取也不打印请求体。

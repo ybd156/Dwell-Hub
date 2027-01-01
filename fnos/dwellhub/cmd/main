@@ -13,7 +13,15 @@ PID_FILE="${PKGVAR}/dwelld.pid"
 CHILD_PID_FILE="${PKGVAR}/dwelld.child.pid"
 LOG_FILE="${PKGVAR}/dwelld.log"
 UPDATE_ENV="${PKGVAR}/update.env"
-DWELL_BIND="${DWELL_FNOS_BIND:-0.0.0.0:8787}"
+# 默认走飞牛统一网关：监听 $TRIM_APPDEST/app.sock，由网关完成登录校验并转发 X-Trim-* 身份头。
+# 仅当显式设置 DWELL_FNOS_BIND（如 0.0.0.0:8787）时才改为独立 TCP 监听，用于排障。
+GATEWAY_SOCKET="${DWELL_GATEWAY_SOCKET:-${TRIM_APPDEST:-${APPDEST}}/app.sock}"
+GATEWAY_PREFIX="${DWELL_GATEWAY_PREFIX:-/app/dwellhub}"
+if [ -n "${DWELL_FNOS_BIND:-}" ]; then
+    LISTEN_ARGS=(--bind "${DWELL_FNOS_BIND}")
+else
+    LISTEN_ARGS=(--gateway-socket "${GATEWAY_SOCKET}" --gateway-prefix "${GATEWAY_PREFIX}")
+fi
 
 alive() {
     local pid="$1"
@@ -36,7 +44,7 @@ supervise() {
             . "${UPDATE_ENV}" 2>/dev/null || true
         fi
         cd "${PKGVAR}" || exit 1
-        "${SERVER_BIN}" --config "${CONFIG_FILE}" --static-dir "${WWW_DIR}" --data-dir "${DATA_DIR}" --bind "${DWELL_BIND}" &
+        "${SERVER_BIN}" --config "${CONFIG_FILE}" --static-dir "${WWW_DIR}" --data-dir "${DATA_DIR}" "${LISTEN_ARGS[@]}" &
         child=$!
         printf '%s\n' "${child}" >"${CHILD_PID_FILE}"
         wait "${child}"
@@ -73,7 +81,11 @@ do_start() {
     printf '%s\n' "${pid}" >"${PID_FILE}"
     sleep 1
     if alive "${pid}"; then
-        log_info "dwelld started (supervisor pid ${pid}, bind ${DWELL_BIND})."
+        if [ -n "${DWELL_FNOS_BIND:-}" ]; then
+            log_info "dwelld started (supervisor pid ${pid}, standalone TCP bind ${DWELL_FNOS_BIND})."
+        else
+            log_info "dwelld started (supervisor pid ${pid}, gateway socket ${GATEWAY_SOCKET}, prefix ${GATEWAY_PREFIX})."
+        fi
         return 0
     fi
     rm -f "${PID_FILE}"

@@ -11,7 +11,7 @@
         │  HTTP  REST /api/v1/*      WebSocket /api/v1/ws
         ▼
 ┌──────────────────────────── dwelld ────────────────────────────┐
-│  dwell-api   axum 路由 / WS 广播 / 静态托管（无认证，M1 边界）   │
+│  dwell-api   axum 路由 / WS 广播 / 静态托管 / 网关身份与成员权限 │
 │  dwelld::Hub 设备影子 ← 事件泵 ← 适配器       命令 → 适配器      │
 │              └─ 持久化：dwell-store（SQLite + 凭证加密）        │
 │  dwell-xiaomi   MIPS TLV + mTLS MQTT5 + mDNS + proxy/*          │
@@ -51,7 +51,7 @@ cargo build -p dwelld
 ./target/debug/dwelld --sim         # 或 target/release/dwelld --sim
 ```
 
-- 监听 `127.0.0.1:8787`（仅本机）；`--bind 0.0.0.0:8787` 可让手机访问，但**接口无认证、无 TLS，只应在可信局域网使用**。
+- 监听 `127.0.0.1:8787`（仅本机）；`--bind 0.0.0.0:8787` 可让手机访问，但**独立 TCP 模式不做身份校验、无 TLS，只应在可信局域网使用**。飞牛 fnOS 包使用 `--gateway-socket <app.sock> --gateway-prefix /app/dwellhub`，只监听 Unix Socket 并由飞牛统一网关鉴权。
 - 同时把仓库根目录的前端原型（`index.html`）托管在 `/`（可用 `--static-dir` 覆盖）。前端 `assets/js/bridge.js` 会自动探测 `/api/v1/health`：经本服务访问时进入实时模式（设备快照 + WS + 命令下发 + 场景/自动化/安防/消息均读写中枢）；页面不内置演示数据，经 `file://` 或服务不可达时只显示「未连接家庭中枢」的连接引导并每 10 秒重试。
 - 模拟网关只绑定 `127.0.0.1` 随机端口，状态只在内存；`Ctrl-C` 优雅退出。
 
@@ -65,13 +65,15 @@ cargo build -p dwelld
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/health` | `{"status":"ok","version":"2027.01.01.1","uptime_ms":…,"backend_ok":true,"simulated":false}`；`version` 为展示版本（年份.月份.日.第几次修改）；`--sim` 启动时 `simulated:true`，前端据此显示“模拟中枢 · 模拟设备（非真机）” |
+| GET | `/health` | `{"status":"ok","version":"2027.01.01.2","uptime_ms":…,"backend_ok":true,"simulated":false}`；`version` 为展示版本（年份.月份.日.第几次修改）；`--sim` 启动时 `simulated:true`，前端据此显示“模拟中枢 · 模拟设备（非真机）” |
 | GET · POST | `/setup`、`/setup/complete` | 首次配置引导：`{needs_setup,completed,simulated,version,home,devices,accounts,cameras,auto_update,platform,data_dir}`；只有未完成引导且无设备/账号/摄像头时才 `needs_setup:true`。`complete` 提交 `{home_name,timezone,auto_update}`，写入 `setup.completed`、`home.profile`、`update.config` 并广播 `app_changed` |
 | GET | `/update` | 更新状态 `{current_version,latest_version,available,auto_update,repo,release_url,notes,published_at,checked_at_ms,downloading,downloaded_bytes,total_bytes,last_error,applied_version,restart_required}` |
 | POST | `/update/check` | 立即联网检查（GitHub Releases，匿名限流时回退网页跳转 + 原始 CHANGELOG）；结果写入状态并返回 |
 | POST | `/update/apply` | 下载 `dwell-hub-<版本>-linux-x86_64.tar.gz`、校验 `.sha256`、替换二进制与 `www/` 后重启；失败返回错误信息 |
 | PUT | `/update/settings {"auto_update":bool}` | 持久化自动更新开关到 settings `update.config`，返回最新状态 |
 | GET | `/update/changelog` | `{current_version,changelog}`：内置 `CHANGELOG.md` 原文，供更新记录页展示 |
+| GET | `/auth/me` | 当前访问身份 `{source,uid,username,is_admin,role,member_policy,can_view,can_control,can_admin}`；TCP 模式返回本机管理员 |
+| GET · PUT | `/access` | 普通飞牛成员策略：`GET` 返回 `{member_policy,is_admin}`；`PUT {"member_policy":"denied"\|"readonly"\|"control"}` 仅管理员可写，落 SQLite `access.members` |
 | GET | `/snapshot` | `HomeSnapshot { home, devices[], seq, server_time }` |
 | GET | `/devices` · `/devices/{id}` | 设备列表 / 单台（`id` 形如 `mijia:100000000001`，URL 中 `:` 可编码为 `%3A`） |
 | GET | `/adapters` | 各生态 `AdapterHealth { eco, connected, detail, last_seen_at }`，对应「生态接入」页 |
@@ -124,6 +126,8 @@ cargo build -p dwelld
 - **安防与消息**：布防模式持久化；布防期间门磁 `open` 由假变真或烟感/燃气/水浸报警字段变为真值时生成告警消息；适配器重复推送相同属性值不会重复告警。设备离线/恢复在线（状态真正变化时）与自动化执行都会生成消息，最多保留最近 200 条。
 - **前端**：实时模式下场景执行、自动化启停与模板新建、安防三态切换、消息已读/全部已读均调用上述接口；新建自动化只展示当前设备清单能真实执行的两个模板（回家自动亮灯、空调定时关机）。
 
+**飞牛网关模式**：`dwelld --gateway-socket /path/app.sock --gateway-prefix /app/dwellhub`（或 `DWELL_PLATFORM=fnos`）只监听 Unix Socket，不开放 TCP。网关转发的请求行保留前缀，因此整个应用挂在 `/app/dwellhub` 下：`/app/dwellhub` 308 到 `/app/dwellhub/`，API 为 `/app/dwellhub/api/v1/*`，WS 为 `/app/dwellhub/api/v1/ws`；也兼容网关剥离前缀后的无前缀请求。身份只认网关注入的 `X-Trim-Userid` / `X-Trim-Username` / `X-Trim-Isadmin`（`true` 或 `1`），缺失时 API 返回 `401`。管理员始终全权；普通成员按 `access.members` 策略：`denied` 仅能读 `/auth/me`，`readonly`（默认）可读快照、设备、应用状态与 WS，`control` 额外可下发设备命令、执行场景、切换安防、标记消息已读；账号绑定、摄像头、系统更新、配置与成员策略仅管理员可用。`/api/v1/access` 持久化策略并立即生效。
+
 状态码：`ok` 200；`invalid`/`unsupported` 422；`offline`/`not_connected` 503；`timeout` 504；`adapter_error` 502；未知设备 404；畸形 JSON 400；请求体 > 64 KB 413。`ok:true` 的含义是**适配器拿到了设备/网关确认**（米家 `rpcReq` 结果码 0、美的回执回读一致、格力 `r==200` 或幂等无需发送），不是「已投递」。
 
 ## 4. 真机模式
@@ -146,7 +150,7 @@ cargo build -p dwelld
   - `POST /api/v1/accounts/bind`：绑定格力+ / 美的美居。请求字段：`ecosystem`（`gree` | `midea`）、`account`、`password`、`region`（默认 `cn`）、`auto_renew`（是否把密码加密保存用于自动续期）、`addresses`（可选，元素含 `device_id`（形如 `gree:<mac>`）、`ip`、`port`）。中枢用账号登录云、拉取家庭/设备/本地密钥，密钥写入 SQLite 加密 vault（`account:gree:key:*`、`account:midea:token:*` / `account:midea:key:*`）。**默认不保存账号密码**；仅当 `auto_renew:true` 时把密码加密写入 vault 以便到期前自动重新登录刷新本地密钥，不勾选则删除已存密码。成功后就地挂载适配器，无需重启。重启时按已保存的绑定与密钥自动恢复适配器。
   - 美的与格力绑定都会自动做局域网发现，无需手填 IP：本机（含 WSL）先发 UDP 广播/扫描；WSL NAT 收不到物理局域网广播时，自动改由 Windows 宿主 `powershell.exe` 向各网卡定向广播并对 `/24` 网段做单播探测（美的 UDP 6445/20086，格力 UDP 7000），再按应答里的设备 ID/MAC 匹配云端设备。局域网内应答的设备会被发现并接入，未应答的设备留在 `pending_devices`；只要至少 1 台就绪就会挂载适配器，不再因单台离线阻塞全部设备；离线设备重新上线后目前需重新绑定/重启中枢（适配器不支持热加设备）。美的再次提交且密码留空时复用 vault 密钥，不重新登录云；格力重新提交需再次填密码登录云账号。密码只在请求内存中使用，成功后前端即清空。
   - 格力云地址可用 `DWELL_GREE_API_BASE`、小米云地址可用 `DWELL_XIAOMI_*_BASE` 指向自建代理或本地模拟云（集成测试用）；美的云地址目前固定在代码中。小米仍保留配置段手写证书的旧方式，但推荐用 App 内 OAuth 绑定（可自动续期）。
-  - 安全边界：接口无认证，同一可信局域网内的设备都能调用绑定/控制；绑定请求体含明文密码，只应经本机回环或可信局域网发送，不要暴露到公网。
+  - 安全边界：独立 TCP 模式不做身份校验，同一可信局域网内的设备都能调用绑定/控制；绑定请求体含明文密码，只应经本机回环或可信局域网发送，不要暴露到公网。飞牛网关模式下账号绑定、摄像头管理与系统更新仅管理员可调用，普通成员默认只读。
 
 **凭证从哪来（都需要你已有对应账号；真机验证状态见各行）：**
 
@@ -160,7 +164,7 @@ cargo build -p dwelld
 
 ```bash
 cd hub && source ./env.sh
-cargo test --workspace                                   # 311 passed, 0 failed, 2 ignored
+cargo test --workspace                                   # 318 passed, 0 failed, 2 ignored
 cargo clippy --workspace --all-targets -- -D warnings    # 0 警告
 cargo build --release -p dwelld
 node scripts/e2e-sim.mjs target/release/dwelld            # 模拟家居端到端验收，报告写入 target/e2e-sim-report.json
@@ -170,7 +174,7 @@ node scripts/e2e-sim.mjs target/release/dwelld            # 模拟家居端到�
 
 | 指标 | 结果 |
 |---|---|
-| `cargo test --workspace` | **311 passed / 0 failed / 2 ignored**（含应用层持久化、场景执行、自动化边沿/定时、安防消息、并发读、账号绑定、摄像头等回归；2 项 ignored 为需外部环境的用例） |
+| `cargo test --workspace` | **318 passed / 0 failed / 2 ignored**（含应用层持久化、场景执行、自动化边沿/定时、安防消息、并发读、账号绑定、摄像头等回归；2 项 ignored 为需外部环境的用例） |
 | `cargo clippy --workspace --all-targets -- -D warnings` | 0 警告 |
 | e2e（模拟家居） | **39 / 39 通过** |
 | 命令往返延迟（release 构建，回环，每生态串行 30 次共 90 次） | 米家 P50 43.9 ms / P95 44.5 ms；美的 P50 0.6 ms / P95 1.2 ms；格力 P50 0.5 ms / P95 0.6 ms；整体 P50 0.6 ms / P95 44.4 ms / max 44.5 ms（目标 < 150 ms） |
@@ -189,15 +193,16 @@ node scripts/e2e-sim.mjs target/release/dwelld            # 模拟家居端到�
 
 ## 6. 已知缺口（有意暂不做或尚未接入）
 
-- 无认证、无 TLS、无账号体系：只适合可信局域网。远程访问按设计稿用 Tailscale/WireGuard 或后续隧道，不要把 8787 直接映射公网。
+- 认证依赖飞牛统一网关：网关模式下 `dwell-api` 只监听 Unix Socket，身份取自网关注入的 `X-Trim-Userid` / `X-Trim-Username` / `X-Trim-Isadmin`，应用没有独立密码体系；独立 TCP 模式仍无身份校验、无 TLS，只适合可信局域网，不要把 8787 直接映射公网。
+- 网关接入验证范围：已用真实 Unix Socket 与模拟 `X-Trim-*` 头的网关代理验证前缀路由（`/app/dwellhub` → 308、带前缀 API、静态资源、WS）、`401/403` 矩阵、只读 / 可控制 / 禁止访问三档策略与前端页面；尚未在真实飞牛 fnOS 设备上经官方网关端到端验证。
 - 应用层已有后端，但只覆盖上述语义：场景/自动化没有图形化规则编辑器对应的完整编辑接口（前端仅支持启停与模板新建）；自动化触发器只有「定时」与「传感器属性比较」，不支持安防模式变化、地理围栏、延时/多条件组合；传感器规则依赖设备属性上报，重启后边沿状态从空开始；定时补触发只覆盖进程仍在运行的短时停顿，进程关闭期间错过的规则不会在启动后补跑。`dwell-xiaomi` 已能列出并执行中枢本地场景（`scenes()`/`exec_scene()`），但未接 API，也未映射成应用层场景。
-- 能源页尚未接入计量：只有热水器上报 `power_w`，没有真实电量统计，页面如实显示「用电计量尚未接入」而不展示示例数字；家庭管理、成员权限等仍为原型交互；生态账号绑定已支持小米米家（官方 OAuth + 证书签发/自动续期）与格力+/美的美居（见第 4 节）。账号登录、密钥拉取与局域网自动发现已在真实账号与部分真机设备上验证；自动续期到期轮换与长期稳定性仍待观察。
+- 能源页尚未接入计量：只有热水器上报 `power_w`，没有真实电量统计，页面如实显示「用电计量尚未接入」而不展示示例数字；成员权限仅管理员 / 普通成员三档，不含邀请、按房间或按设备授权；生态账号绑定已支持小米米家（官方 OAuth + 证书签发/自动续期）与格力+/美的美居（见第 4 节）。账号登录、密钥拉取与局域网自动发现已在真实账号与部分真机设备上验证；自动续期到期轮换与长期稳定性仍待观察。
 - 安防的传感器部分只接入了门磁与烟感/燃气/水浸类属性事件；摄像头已支持直连 IPC 的 ONVIF / RTSP / GB/T 28181（添加、抓图、云台与预置位、实时预览、H.265 经 ffmpeg 转码、60 秒分段录像与回放、G.711 μ-law 对讲、ONVIF/国标移动侦测事件，见上文 API），但均为协议层实现、未经真实摄像头验证；NVR 整机、按时间段检索录像、国标语音广播与订阅式通知未接入，安防页的「NVR 录像中」仍显示「—」。
 - 只实现了三生态接入（局域网直连为主，米家另含云端 MIoT 属性兜底），不含涂鸦、水星安防私有云协议、ESP32 自研设备；不含推送。
 - 小米只支持挂在中枢网关下的设备；不支持蓝牙单点、红外、虚拟设备，也不支持通过多模网关的 XiaomiGateway3 路径。
 - 美的只支持 M-Smart v3 的空调/电热水器/燃气热水器（局域网 UDP 自动发现已做，TLS 新固件、定时器等未做）；格力只做 UDP 7000（云 MQTT、红外未做）。
 - 在线更新只支持 x86_64 Linux：依赖 `tar` 解包与替换 `dwelld` 所在目录及 `static_dir` 的写权限；更新源为 GitHub Releases（可用环境变量 `DWELL_UPDATE_REPO` 改仓库）；未做增量包、签名（仅 SHA-256 完整性）与灰度。`DWELL_AUTO_UPDATE=true|false` 可在启动时覆盖自动更新开关（飞牛安装/设置向导写入 `update.env`）。
-- 前端实时模式已接通设备快照 / WS 推送 / 设备命令 / 适配器状态 / 场景 / 自动化 / 安防 / 消息 / 摄像头 / 账号绑定 / 首次配置引导 / 在线更新；能源页如实显示未接入计量，多成员、NVR 录像检索等尚未接入。页面不内置演示数据，未连接中枢时只显示连接引导。
+- 前端实时模式已接通设备快照 / WS 推送 / 设备命令 / 适配器状态 / 场景 / 自动化 / 安防 / 消息 / 摄像头 / 账号绑定 / 首次配置引导 / 在线更新 / 飞牛网关身份与成员策略；只读成员不渲染控制入口且写操作被后端拒绝，非管理员跳过账号绑定、摄像头与更新请求；能源页如实显示未接入计量，NVR 录像检索等尚未接入。页面不内置演示数据，未连接中枢时只显示连接引导。
 - 模拟后端（`dwell-sim`）是静态属性存储：热水器断电后仅 `on` 变为 `false`，`heating` 仍为 `true`、`power_w` 仍为 `2000`、`remain_min` 仍为 `95`。前端已按 `on` 派生「已关闭 / 0 W / 剩余 —」的显示，接入真机后这些派生属性应以后端上报为准。
 
 ## 7. 未验证与风险（上真机前必读）

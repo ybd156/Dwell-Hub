@@ -12,7 +12,7 @@ use axum::http::{HeaderMap, Request, StatusCode};
 use axum::Router;
 use futures_util::{SinkExt, StreamExt};
 use http_body_util::BodyExt;
-use dwell_api::{router_with_metrics, ApiConfig, ApiError, ApiMetrics, HubBackend};
+use dwell_api::{router_with_metrics, ApiConfig, ApiError, ApiMetrics, HubBackend, MemberPolicy};
 use dwell_core::model::{Ack, AckCode, Device, DeviceCommand, DeviceType, Eco};
 use dwell_core::registry::{HomeInfo, HomeSnapshot, RegistryEvent};
 use dwell_core::AdapterHealth;
@@ -35,6 +35,7 @@ pub struct FakeBackend {
     responder: Mutex<Responder>,
     adapter_list: Mutex<Vec<AdapterHealth>>,
     ping_ok: AtomicBool,
+    member_policy: Mutex<MemberPolicy>,
 }
 
 impl FakeBackend {
@@ -52,6 +53,7 @@ impl FakeBackend {
             responder: Mutex::new(Box::new(|cmd| Ack::ok(cmd, 1_700_000_000_000))),
             adapter_list: Mutex::new(Vec::new()),
             ping_ok: AtomicBool::new(true),
+            member_policy: Mutex::new(MemberPolicy::Readonly),
         })
     }
 
@@ -111,6 +113,15 @@ impl HubBackend for FakeBackend {
 
     fn ping(&self) -> bool {
         self.ping_ok.load(Ordering::SeqCst)
+    }
+
+    fn member_policy(&self) -> MemberPolicy {
+        *self.member_policy.lock().expect("policy lock")
+    }
+
+    fn set_member_policy(&self, policy: MemberPolicy) -> Result<(), dwell_core::app::AppError> {
+        *self.member_policy.lock().expect("policy lock") = policy;
+        Ok(())
     }
 }
 
@@ -183,6 +194,7 @@ pub fn test_cfg() -> ApiConfig {
         bind: SocketAddr::from(([127, 0, 0, 1], 0)),
         static_dir: None,
         cors_permissive: true,
+        gateway: None,
     }
 }
 

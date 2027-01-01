@@ -11,6 +11,7 @@
   }
   function ic(name, cls) { return QJ.ic(name, cls); }
   function api(method, url, body, timeout) {
+    if (QJ.apiUrl) url = QJ.apiUrl(url);
     var ctrl = null, timer = null;
     var opts = { method: method, headers: { 'Content-Type': 'application/json' } };
     if (body !== undefined) opts.body = JSON.stringify(body);
@@ -65,6 +66,7 @@
   /* ================================================================ 首次配置引导 */
   function loadSetup() {
     if (!liveNow()) return;
+    if (QJ.live.auth && QJ.live.auth.can_admin === false) return;
     api('GET', '/api/v1/setup', undefined, 6000).then(function (r) {
       if (!r.ok || !r.body) return;
       ob.setup = r.body;
@@ -189,6 +191,7 @@
   /* ================================================================ 在线更新 */
   function loadUpdate() {
     if (!liveNow()) return;
+    if (QJ.live.auth && QJ.live.auth.can_admin === false) return;
     api('GET', '/api/v1/update', undefined, 8000).then(function (r) {
       if (!r.ok || !r.body) return;
       ob.update = r.body;

@@ -118,7 +118,11 @@
   }
   function inviteSheet() {
     if (liveNow()) {
-      return '<h3>邀请家人加入</h3><p class="sheet-sub">真机模式目前只有本机管理员一个账户，尚未接入多成员账户与邀请码功能。</p>'
+      var a = QJ.live && QJ.live.auth;
+      var text = a && a.source === 'fnos'
+        ? '家庭中枢已接入飞牛 OS 统一账号：家人用自己的飞牛账号登录飞牛 NAS，从桌面应用入口打开栖居即可，无需邀请码。普通成员能否查看或控制由管理员在「家庭管理」中设置。'
+        : '当前为独立运行模式，尚未接入多成员账户与邀请码功能。接入飞牛 OS 统一网关后，家人可直接使用各自的飞牛账号访问。';
+      return '<h3>家人如何加入</h3><p class="sheet-sub">' + text + '</p>'
         + '<button class="btn soft" data-act="close-sheet">知道了</button>';
     }
     return '<h3>邀请家人加入</h3><p class="sheet-sub">把邀请码发给家人，在「我的 → 家庭管理」中输入即可加入当前家庭。邀请码 24 小时内有效。</p>'
@@ -144,6 +148,9 @@
   }
   function clearTimers() { clearTimeout(scanTimer); scanTimer = null; if (pairTimer) { clearInterval(pairTimer); pairTimer = null; } }
 
+  function policyLabel(p) { return ({ denied: '禁止访问', readonly: '只读', control: '可控制设备' })[p] || '只读'; }
+  function authName() { return (QJ.live && QJ.live.auth && QJ.live.auth.username) || '本机管理员'; }
+
   function paint(keep, resetScroll) {
     var r = current, fn = QJV[r.name] || QJV.home;
     /* 未连接家庭中枢：不渲染任何本地演示数据，只显示连接引导；中枢恢复后由 bridge 触发重绘 */
@@ -154,6 +161,18 @@
         + QJ.ic('server-2') + '<b>' + QJ.esc(L0.label || '未连接家庭中枢') + '</b>'
         + '<span>' + QJ.esc(L0.hubSub || '') + '</span>'
         + '<span>请先启动家庭中枢 dwelld，再通过 http://localhost:8787/ 打开本页面。页面每 10 秒自动重试连接，不显示任何本地演示数据。</span>'
+        + '</div></div>';
+      tabbar.style.display = 'none';
+      app.classList.remove('has-tabs');
+      return;
+    }
+    /* 已登录但管理员把普通飞牛成员设为「禁止访问」：只显示无权限说明 */
+    if (QJ.live.auth && QJ.live.auth.can_view === false) {
+      if (QJ.camLive) QJ.camLive.stop();
+      view.innerHTML = '<div class="page no-anim"><div class="empty gate-offline" style="min-height:60vh;justify-content:center">'
+        + QJ.ic('shield-lock') + '<b>当前飞牛账号无权访问家庭中枢</b>'
+        + '<span>' + QJ.esc(QJ.live.auth.username || '飞牛成员') + ' · 访问策略：禁止访问</span>'
+        + '<span>请联系飞牛管理员在「家庭管理 → 飞牛成员权限」中调整你的访问策略（只读 / 可控制设备）。</span>'
         + '</div></div>';
       tabbar.style.display = 'none';
       app.classList.remove('has-tabs');
@@ -479,6 +498,17 @@
           if (!res || !res.ok) { toast('调整显示方式失败：' + ((res && res.message) || '未知错误'), true); return; }
           if (mode === 'split') { toast('已拆分为独立设备'); go('#/home'); }
           else { toast('已合并为一个设备'); go('#/device/' + encodeURIComponent(sid)); }
+        });
+        break;
+      }
+      case 'member-policy': {
+        var pol = el.getAttribute('data-policy');
+        if (!pol || !liveNow()) break;
+        if (QJS.policyBusy) break;
+        QJS.policyBusy = true;
+        QJ.live.setMemberPolicy(pol).then(function (ok) {
+          QJS.policyBusy = false;
+          if (ok) { toast('已保存：普通成员' + policyLabel(pol)); paint(true); }
         });
         break;
       }
@@ -1095,8 +1125,9 @@
     var live = liveNow();
     var homeTitle = live ? ((QJ.live.homeName) || '我的家') : '我的家';
     var avatarChar = homeTitle.slice(0, 1) || '家';
-    var userName = live ? '本机管理员' : '未连接';
-    var userRole = live ? '本机账户' : '—';
+    var au = live ? QJ.live.auth : null;
+    var userName = live ? (au ? au.username : '本机管理员') : '未连接';
+    var userRole = live ? (au ? (au.is_admin ? (au.source === 'fnos' ? '飞牛管理员' : '本机管理员') : '飞牛成员 · ' + policyLabel(au.member_policy)) : '本机账户') : '—';
     sidebar.innerHTML = ''
       + '<div class="sb-brand"><span class="sb-logo">' + ic('leaf') + '</span><span class="sb-brand-text"><b>栖居</b><em>Dwell-Hub · 全屋智能</em></span></div>'
       + '<button class="sb-home" data-go="#/family" aria-label="' + QJ.esc(homeTitle) + '"><span class="sb-home-ic">' + ic('home-2') + '</span><span class="sb-home-text"><b>' + QJ.esc(homeTitle) + '</b><small><i style="background:' + L.dot + '"></i>' + L.label + '</small></span></button>'

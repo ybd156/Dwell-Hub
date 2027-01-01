@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context};
-use dwell_api::{ApiConfig, HubBackend};
+use dwell_api::{ApiConfig, GatewayConfig, HubBackend};
 use dwell_core::registry::{DeviceRegistry, HomeInfo};
 use dwell_store::Store;
 use tokio::task::JoinHandle;
@@ -34,6 +34,8 @@ struct Args {
     bind: Option<String>,
     static_dir: Option<PathBuf>,
     data_dir: Option<PathBuf>,
+    gateway_socket: Option<PathBuf>,
+    gateway_prefix: Option<String>,
     help: bool,
     version: bool,
 }
@@ -51,11 +53,15 @@ const HELP: &str = "\
   --bind <addr:port>    监听地址；模拟模式默认 127.0.0.1:8787，真机模式默认取配置文件或 0.0.0.0:8787
   --static-dir <dir>    前端原型静态目录（默认自动寻找仓库根目录的 index.html）
   --data-dir <dir>      真机模式数据目录（SQLite + master.key），默认 ./data 或配置文件 data_dir
+  --gateway-socket <path>  飞牛统一网关模式：只监听该 Unix Socket（不开放 TCP 端口），信任网关注入的 X-Trim-* 身份头
+  --gateway-prefix <path>  网关注册的公开前缀，默认 /app/dwellhub
   --version             显示版本号（年份.月份.日.第几次修改）并退出
   -h, --help            显示本帮助
 
 环境变量：
   DWELL_BIND             监听地址（优先级低于 --bind）
+  DWELL_GATEWAY_SOCKET   同 --gateway-socket；DWELL_PLATFORM=fnos 时默认 $TRIM_APPDEST/app.sock
+  DWELL_GATEWAY_PREFIX   同 --gateway-prefix
   DWELL_STATIC_DIR       前端静态目录（优先级低于 --static-dir）
   DWELL_MASTER_KEY       64 位十六进制主密钥；不设时使用数据目录下的 master.key
   RUST_LOG              日志过滤，默认 info
@@ -84,6 +90,18 @@ fn parse_args<I: IntoIterator<Item = String>>(iter: I) -> anyhow::Result<Args> {
                     it.next()
                         .ok_or_else(|| anyhow!("--data-dir 需要一个目录"))?,
                 ))
+            }
+            "--gateway-socket" => {
+                args.gateway_socket = Some(PathBuf::from(
+                    it.next()
+                        .ok_or_else(|| anyhow!("--gateway-socket 需要一个路径"))?,
+                ))
+            }
+            "--gateway-prefix" => {
+                args.gateway_prefix = Some(
+                    it.next()
+                        .ok_or_else(|| anyhow!("--gateway-prefix 需要一个路径前缀"))?,
+                )
             }
             "-h" | "--help" => args.help = true,
             "--version" | "-V" => args.version = true,
@@ -140,10 +158,19 @@ async fn run_until_shutdown(
     handles: Vec<JoinHandle<()>>,
 ) -> anyhow::Result<()> {
     let bind = api_cfg.bind;
+    let gateway = api_cfg.gateway.clone();
     let static_dir = api_cfg.static_dir.clone();
     let backend: Arc<dyn HubBackend> = hub.clone();
     let mut api_task = tokio::spawn(dwell_api::serve(backend, api_cfg, shutdown.clone()));
-    info!(%bind, static_dir = ?static_dir, "栖居中枢已启动：REST /api/v1/*，WebSocket /api/v1/ws");
+    match &gateway {
+        Some(g) => info!(
+            socket = %g.socket_path.display(),
+            prefix = %g.prefix,
+            static_dir = ?static_dir,
+            "栖居中枢已启动（飞牛统一网关）：仅 Unix Socket，无 TCP 端口"
+        ),
+        None => info!(%bind, static_dir = ?static_dir, "栖居中枢已启动：REST /api/v1/*，WebSocket /api/v1/ws"),
+    }
     let api_result: anyhow::Result<()> = tokio::select! {
         _ = shutdown.cancelled() => {
             match (&mut api_task).await {
@@ -171,6 +198,30 @@ async fn run_until_shutdown(
         }
     }
     api_result
+}
+
+/// 解析飞牛统一网关配置：显式参数/环境变量优先；`DWELL_PLATFORM=fnos` 且存在 `TRIM_APPDEST` 时自动启用。
+fn resolve_gateway(args: &Args) -> Option<GatewayConfig> {
+    let socket = args
+        .gateway_socket
+        .clone()
+        .or_else(|| std::env::var_os("DWELL_GATEWAY_SOCKET").map(PathBuf::from))
+        .or_else(|| {
+            let is_fnos = std::env::var("DWELL_PLATFORM")
+                .map(|v| v.eq_ignore_ascii_case("fnos"))
+                .unwrap_or(false);
+            if is_fnos {
+                std::env::var_os("TRIM_APPDEST").map(|d| PathBuf::from(d).join("app.sock"))
+            } else {
+                None
+            }
+        })?;
+    let prefix = args
+        .gateway_prefix
+        .clone()
+        .or_else(|| std::env::var("DWELL_GATEWAY_PREFIX").ok())
+        .unwrap_or_else(|| "/app/dwellhub".to_string());
+    Some(GatewayConfig::new(socket, prefix))
 }
 
 fn parse_bind(text: &str) -> anyhow::Result<SocketAddr> {
@@ -228,6 +279,7 @@ async fn run_sim(args: &Args) -> anyhow::Result<()> {
         bind: parse_bind(&bind_text)?,
         static_dir,
         cors_permissive: true,
+        gateway: resolve_gateway(args),
     };
     info!("模拟模式：米家 3 台 + 美的 2 台 + 格力 1 台；设备影子在内存，场景/自动化/安防/消息由中枢本地执行");
     let result = run_until_shutdown(&hub, api_cfg, shutdown.clone(), handles).await;
@@ -426,6 +478,7 @@ async fn run_real(args: &Args) -> anyhow::Result<()> {
         bind: parse_bind(&bind_text)?,
         static_dir,
         cors_permissive: true,
+        gateway: resolve_gateway(args),
     };
     let result = run_until_shutdown(&hub, api_cfg, shutdown.clone(), handles).await;
     shutdown.cancel();

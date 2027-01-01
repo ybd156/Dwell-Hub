@@ -51,9 +51,10 @@
     if (b >= 1024) return Math.round(b / 1024) + ' KB';
     return b + ' B';
   }
+  function apiPath(p) { return QJ.apiUrl ? QJ.apiUrl(p) : p; }
   function talkUrl(id) {
     var proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    return proto + '//' + location.host + '/api/v1/cameras/' + encodeURIComponent(id) + '/talk';
+    return proto + '//' + location.host + apiPath('/api/v1/cameras/' + encodeURIComponent(id) + '/talk');
   }
 
   /* ================================================================ 安防页卡片 */
@@ -204,7 +205,7 @@
     if (!img || !c || !c.snapshot) return;
     img.onload = function () { img.hidden = false; };
     img.onerror = function () { img.hidden = true; };
-    img.src = '/api/v1/cameras/' + encodeURIComponent(c.id) + '/snapshot?t=' + Date.now();
+    img.src = apiPath('/api/v1/cameras/' + encodeURIComponent(c.id) + '/snapshot?t=' + Date.now());
   }
 
   function stop() {
@@ -327,7 +328,7 @@
   function shot(id) {
     var c = camById(id);
     var name = ((c && c.name) || 'camera') + '-' + new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14) + '.jpg';
-    return fetch('/api/v1/cameras/' + encodeURIComponent(id) + '/snapshot?t=' + Date.now(), { cache: 'no-store' }).then(function (res) {
+    return fetch(apiPath('/api/v1/cameras/' + encodeURIComponent(id) + '/snapshot?t=' + Date.now()), { cache: 'no-store' }).then(function (res) {
       if (!res.ok) return res.json().catch(function () { return {}; }).then(function (b) { throw new Error((b && b.message) || ('HTTP ' + res.status)); });
       return res.blob();
     }).then(function (blob) {
@@ -343,7 +344,7 @@
   /* ---------------- 通道 / 预置位 / 录像 / 对讲 ---------------- */
 
   function liveUrl(id, ch) {
-    return '/api/v1/cameras/' + encodeURIComponent(id) + '/live' + (ch ? '?channel=' + encodeURIComponent(ch) : '');
+    return apiPath('/api/v1/cameras/' + encodeURIComponent(id) + '/live' + (ch ? '?channel=' + encodeURIComponent(ch) : ''));
   }
 
   function currentChannel() { return player.channel || null; }

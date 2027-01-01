@@ -8,7 +8,7 @@
       "gatewayPrefix": "/app/dwellhub",
       "gatewaySocket": "app.sock",
       "url": "/app/dwellhub",
-      "allUsers": false,
+      "allUsers": true,
       "control": {
         "accessPerm": "editable"
       }

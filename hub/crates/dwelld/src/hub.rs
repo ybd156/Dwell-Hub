@@ -35,6 +35,9 @@ const EVENT_BUFFER: usize = 1024;
 /// 摄像头配置在 SQLite settings 表中的键（JSON 数组，含设备密码，接口永不回显）。
 pub const CAMERAS_SETTING_KEY: &str = "cameras.config";
 
+/// 飞牛普通成员的访问策略（`denied` / `readonly` / `control`），存于 settings 表。
+pub const ACCESS_SETTING_KEY: &str = "access.members";
+
 /// 适配器句柄 + 健康状态读取闭包。
 ///
 /// `Adapter` 契约（dwell-core，冻结）不含 `health()`：健康状态是各具体适配器的固有方法。
@@ -90,6 +93,8 @@ pub struct Hub {
     /// 曾经离线过的设备；只有它们重新上线时才生成“恢复在线”消息。
     went_offline: std::sync::Mutex<HashSet<String>>,
     msg_seq: AtomicU64,
+    /// 普通飞牛成员的访问策略（同时落 SQLite settings；`--sim` 无存储时仅内存生效）。
+    member_policy: RwLock<dwell_api::MemberPolicy>,
     /// 仅 `--sim` 启动的模拟家居为 true；对外通过 `/health.simulated` 暴露，避免模拟设备被当成真机。
     simulated: bool,
     /// IPC 摄像头子系统（ONVIF / RTSP / GB28181）；模拟模式为 `None`。
@@ -155,6 +160,11 @@ impl Hub {
             },
             None => HashMap::new(),
         };
+        let member_policy = store
+            .as_ref()
+            .and_then(|s| s.get_setting(ACCESS_SETTING_KEY).ok().flatten())
+            .and_then(|v| dwell_api::MemberPolicy::parse(&v))
+            .unwrap_or_default();
         Self {
             registry,
             adapters: RwLock::new(adapters),
@@ -170,6 +180,7 @@ impl Hub {
             time_fired: std::sync::Mutex::new(HashMap::new()),
             went_offline: std::sync::Mutex::new(HashSet::new()),
             msg_seq: AtomicU64::new(0),
+            member_policy: RwLock::new(member_policy),
             simulated: false,
             cameras: None,
             camera_motion_last: std::sync::Mutex::new(HashMap::new()),
@@ -1693,6 +1704,20 @@ impl HubBackend for Hub {
                 .map_err(|e| AppError::Persist(e.to_string()))?;
         }
         Ok(update.status())
+    }
+
+    fn member_policy(&self) -> dwell_api::MemberPolicy {
+        *self.member_policy.read().unwrap()
+    }
+
+    fn set_member_policy(&self, policy: dwell_api::MemberPolicy) -> Result<(), AppError> {
+        if let Some(store) = &self.store {
+            store
+                .set_setting(ACCESS_SETTING_KEY, policy.as_str())
+                .map_err(|e| AppError::Persist(e.to_string()))?;
+        }
+        *self.member_policy.write().unwrap() = policy;
+        Ok(())
     }
 
     async fn command(&self, cmd: DeviceCommand) -> Ack {
