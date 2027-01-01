@@ -611,6 +611,31 @@
       + '<br>请把摄像头的 SIP 服务器指向以上地址，设备编码填下方 20 位编码。';
   }
 
+  var CAMERA_NAMES = ['门口摄像头', '客厅摄像头', '玄关摄像头', '阳台摄像头', '厨房摄像头', '餐厅摄像头', '卧室摄像头', '书房摄像头', '车库摄像头', '后院摄像头'];
+
+  function nameField() {
+    return '<div class="field"><label for="lcam-name">名称</label><select id="lcam-name">'
+      + '<option value="">请选择摄像头名称…</option>'
+      + CAMERA_NAMES.map(function (n) { return '<option value="' + esc(n) + '">' + esc(n) + '</option>'; }).join('')
+      + '<option value="__custom">自定义名称…</option></select>'
+      + '<input id="lcam-name-custom" class="lcam-custom" type="text" maxlength="32" placeholder="输入摄像头名称" hidden></div>';
+  }
+
+  function roomField() {
+    var list = typeof QJ.roomChoices === 'function' ? QJ.roomChoices() : (QJ.ROOMS || []);
+    return '<div class="field"><label for="lcam-room">所属房间（可选）</label><select id="lcam-room">'
+      + '<option value="">不指定（未分配房间）</option>'
+      + list.filter(function (r) { return r && r.name && r.name !== '未分配房间'; }).map(function (r) { return '<option value="' + esc(r.name) + '">' + esc(r.name) + '</option>'; }).join('')
+      + '<option value="__custom">自定义房间…</option></select>'
+      + '<input id="lcam-room-custom" class="lcam-custom" type="text" maxlength="32" placeholder="输入房间名称" hidden></div>';
+  }
+
+  function selectedValue(id) {
+    var v = val(id);
+    if (v === '__custom') return val(id + '-custom');
+    return v;
+  }
+
   function foundHtml() {
     if (S.discovering) return '<div class="lcam-found"><div class="lcam-found-t">正在搜索局域网 ONVIF 设备…</div></div>';
     if (!S.found) return '';
@@ -629,8 +654,8 @@
       + [['onvif', 'ONVIF'], ['rtsp', 'RTSP'], ['gb28181', '国标 GB/T 28181']].map(function (x) {
         return '<button class="' + (p === x[0] ? 'active' : '') + '" data-act="lcam-proto" data-proto="' + x[0] + '">' + x[1] + '</button>';
       }).join('') + '</div>'
-      + field('lcam-name', '名称', { maxlength: 32, placeholder: '例如：门口摄像头' })
-      + field('lcam-room', '所属房间（可选）', { maxlength: 32, placeholder: '例如：玄关' });
+      + nameField()
+      + roomField();
 
     if (p === 'onvif') {
       html += '<div class="lcam-row">' + field('lcam-host', '主机地址', { placeholder: '192.0.2.64' }) + field('lcam-port', '端口', { type: 'number', inputmode: 'numeric', placeholder: '80' }) + '</div>'
@@ -671,9 +696,11 @@
   // 读取表单 → { cfg } 或 { error }
   function collect() {
     var p = S.proto;
-    var name = val('lcam-name');
-    if (!name) return { error: '请填写摄像头名称' };
-    var cfg = { name: name, room_name: val('lcam-room') || null, protocol: p };
+    var name = selectedValue('lcam-name');
+    if (!name) return { error: val('lcam-name') === '__custom' ? '请填写自定义摄像头名称' : '请选择摄像头名称' };
+    var room = selectedValue('lcam-room');
+    if (val('lcam-room') === '__custom' && !room) return { error: '请填写自定义房间名称' };
+    var cfg = { name: name, room_name: room || null, protocol: p };
     if (p === 'onvif') {
       var host = val('lcam-host');
       if (!host) return { error: '请填写 ONVIF 主机地址（可点「搜索局域网 ONVIF 设备」）' };

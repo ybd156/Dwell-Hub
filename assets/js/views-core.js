@@ -102,17 +102,19 @@
       + '</section>'
 
       + '<div class="sec-head"><h2 class="sec-title">快捷场景</h2><button class="sec-more" data-go="#/smart">全部 ' + ic('chevron-right') + '</button></div>'
-      + '<div class="scenes-scroll">' + (QJ.SCENES.length ? QJ.SCENES.map(function (sc) {
+      + '<div class="scenes-scroll' + (QJ.SCENES.length ? '' : ' is-empty') + '">' + (QJ.SCENES.length ? QJ.SCENES.map(function (sc) {
         var done = QJS.lastRun && QJS.lastRun.id === sc.id;
         return '<button class="scene-pill ' + (done ? 'done' : '') + '" data-act="run-scene" data-id="' + sc.id + '"><span class="sp-ic" style="--sb:' + sc.bg + ';--sc:' + sc.color + '">' + ic(done ? 'check' : sc.icon) + '</span><span>' + sc.name + '</span></button>';
-      }).join('') : '<button class="tip-card" data-go="#/smart" style="width:100%;text-align:left;border:0">' + ic('sparkles') + '<span>还没有场景。去「智能」创建，或从模板添加自动化。</span></button>') + '</div>'
+      }).join('') : '<button class="tip-card" data-go="#/smart">' + ic('sparkles') + '<span>还没有场景。去「智能」创建，或从模板添加自动化。</span></button>') + '</div>'
 
       + '<div class="sec-head sh-rooms"><h2 class="sec-title">房间</h2><button class="sec-more" data-go="#/devices">全部设备 ' + ic('chevron-right') + '</button></div>'
-      + '<div class="room-grid">' + QJ.ROOMS.map(roomCard).join('') + '</div>'
+      + '<div class="room-grid' + (QJ.ROOMS.length ? '' : ' is-empty') + '">' + (QJ.ROOMS.length ? QJ.ROOMS.map(roomCard).join('')
+        : '<button class="tip-card" data-go="#/add">' + ic('home-2') + '<span>还没有房间。绑定生态并接入设备后，房间会按设备的归属自动生成。</span></button>') + '</div>'
       + '</div><div class="home-side">'
 
       + '<div class="sec-head"><h2 class="sec-title">常用设备</h2><span class="sec-note">' + active + ' 台运行中</span></div>'
-      + '<div class="quick-scroll">' + quick.map(qcard).join('') + '</div>'
+      + '<div class="quick-scroll' + (quick.length ? '' : ' is-empty') + '">' + (quick.length ? quick.map(qcard).join('')
+        : '<button class="tip-card" data-go="#/add">' + ic('plus') + '<span>还没有可快捷控制的设备。先到「添加设备」绑定生态，设备会出现在这里。</span></button>') + '</div>'
 
       + (live ? '' : '<button class="energy-strip" data-go="#/energy"><div class="icon-tile">' + ic('bolt') + '</div><div class="es-main"><div class="es-title">今日用电 · 较昨日 -17%</div><div class="es-val"><span class="num">6.8</span> 度 · ¥4.35</div></div>'
       + ic('chevron-right', 'chev') + '</button>')

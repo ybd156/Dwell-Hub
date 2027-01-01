@@ -431,6 +431,7 @@
     QJ.ROOMS.forEach(function (r) { if (r.name !== '未分配房间') add(r.id, r.name); });
     return out;
   }
+  QJ.roomChoices = roomChoices;
   function roomSheet(d) {
     var cur = QJ.room(d.room);
     var curName = cur ? cur.name : '';
@@ -446,7 +447,7 @@
   /* ---------------- 交互动作 ---------------- */
   function curDevice() { return QJ.getDevice(current.param); }
   /* 添加摄像头表单：切换协议 / 搜索设备后重绘弹层时，保留已填内容 */
-  var LCAM_FIELDS = ['lcam-name', 'lcam-room', 'lcam-host', 'lcam-port', 'lcam-user', 'lcam-pass', 'lcam-onvif-path', 'lcam-rtsp', 'lcam-snap', 'lcam-gb-id', 'lcam-gb-pass', 'lcam-gb-channel', 'lcam-gb-ip', 'lcam-gb-sip'];
+  var LCAM_FIELDS = ['lcam-name', 'lcam-name-custom', 'lcam-room', 'lcam-room-custom', 'lcam-host', 'lcam-port', 'lcam-user', 'lcam-pass', 'lcam-onvif-path', 'lcam-rtsp', 'lcam-snap', 'lcam-gb-id', 'lcam-gb-pass', 'lcam-gb-channel', 'lcam-gb-ip', 'lcam-gb-sip'];
   function lcamDraft() {
     var o = {};
     LCAM_FIELDS.forEach(function (f) { var el = document.getElementById(f); if (el) o[f] = el.value; });
@@ -454,6 +455,29 @@
   }
   function lcamRestore(o) {
     Object.keys(o || {}).forEach(function (f) { var el = document.getElementById(f); if (el) el.value = o[f]; });
+    ['lcam-name', 'lcam-room'].forEach(function (id) {
+      var sel = document.getElementById(id), custom = document.getElementById(id + '-custom');
+      if (sel && custom) custom.hidden = sel.value !== '__custom';
+    });
+  }
+  /* 自动/手动搜索局域网 ONVIF 设备；silent=true 用于打开表单或切到 ONVIF 时的自动探查 */
+  function startLcamDiscover(silent) {
+    if (!QJ.camLive || QJS.lcamDiscovering) return;
+    QJS.lcamDiscovering = true;
+    var draft = lcamDraft();
+    QJ.camLive.setDiscovering(true);
+    if (sheetKind === 'lcam') { openSheet(QJ.camLive.addSheet(), 'lcam'); lcamRestore(draft); }
+    QJ.live.discoverCameras(3500).then(function (res) {
+      QJS.lcamDiscovering = false;
+      QJ.camLive.setFound(res && res.ok ? (res.list || []) : null);
+      if (sheetKind !== 'lcam') return;
+      var cur = document.querySelector('.lcam-proto .active');
+      if (!cur || cur.getAttribute('data-proto') !== 'onvif') return;
+      var d = lcamDraft();
+      openSheet(QJ.camLive.addSheet(), 'lcam');
+      lcamRestore(d);
+      if ((!res || !res.ok) && !silent) toast('搜索失败：' + ((res && res.message) || '未知错误'), true);
+    });
   }
   function handleAct(act, el) {
     var id = el.getAttribute('data-id'), d = curDevice(), c = QJS.cam, fl = QJS.addFlow;
@@ -777,6 +801,7 @@
         QJ.camLive.resetForm(); QJ.camLive.proto('onvif');
         openSheet(QJ.camLive.addSheet(), 'lcam');
         QJ.camLive.loadGb();
+        startLcamDiscover(true);
         break;
       }
       case 'lcam-proto': {
@@ -787,26 +812,11 @@
         openSheet(QJ.camLive.addSheet(), 'lcam');
         lcamRestore(draft);
         if (cp === 'gb28181') QJ.camLive.loadGb();
+        if (cp === 'onvif') startLcamDiscover(true);
         break;
       }
       case 'lcam-discover': {
-        if (!QJ.camLive || QJS.lcamDiscovering) break;
-        QJS.lcamDiscovering = true;
-        var draft2 = lcamDraft();
-        QJ.camLive.setDiscovering(true);
-        openSheet(QJ.camLive.addSheet(), 'lcam');
-        lcamRestore(draft2);
-        QJ.live.discoverCameras(3500).then(function (res) {
-          QJS.lcamDiscovering = false;
-          QJ.camLive.setFound(res && res.ok ? (res.list || []) : null);
-          if (sheetKind !== 'lcam') return;
-          var cur = document.querySelector('.lcam-proto .active');
-          if (!cur || cur.getAttribute('data-proto') !== 'onvif') return;
-          var draft3 = lcamDraft();
-          openSheet(QJ.camLive.addSheet(), 'lcam');
-          lcamRestore(draft3);
-          if (!res || !res.ok) toast('搜索失败：' + ((res && res.message) || '未知错误'), true);
-        });
+        startLcamDiscover(false);
         break;
       }
       case 'lcam-pick': {
@@ -1109,6 +1119,16 @@
     if ((e.key === 'Enter' || e.key === ' ') && e.target && e.target.getAttribute && e.target.getAttribute('role') === 'button' && e.target.dataset && (e.target.dataset.go || e.target.dataset.act)) {
       e.preventDefault();
       e.target.click();
+    }
+  });
+  document.addEventListener('change', function (e) {
+    var t = e.target;
+    if (!t || !t.id) return;
+    if (t.id === 'lcam-name' || t.id === 'lcam-room') {
+      var custom = document.getElementById(t.id + '-custom');
+      if (!custom) return;
+      custom.hidden = t.value !== '__custom';
+      if (!custom.hidden) custom.focus();
     }
   });
 
