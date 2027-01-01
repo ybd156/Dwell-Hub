@@ -1,0 +1,17 @@
+appname = dwellhub
+version = 2027.01.01.1
+display_name = 栖居 Dwell-Hub
+desc = 本地优先的全屋智能中枢：设备控制、场景与自动化、安防、消息，以及小米米家、格力+、美的美居与 ONVIF / RTSP / GB/T 28181 摄像头接入。<br /><br />· <strong>多生态绑定</strong>：在应用内扫码或登录绑定小米、格力、美的账号；<br />· <strong>摄像头</strong>：实时预览、录像、云台、对讲与移动侦测；<br />· <strong>在线更新</strong>：版本号按「年份.月份.日.第几次修改」，每次更新附版本说明，可开启自动更新。
+source = thirdparty
+platform = x86
+maintainer = ybd156
+maintainer_url = https://github.com/ybd156
+distributor = dwellhub
+distributor_url = https://github.com/ybd156/Dwell-Hub
+os_min_version = 1.1.3100
+desktop_uidir = ui
+desktop_applaunchname = dwellhub.main
+ctl_stop = true
+checkport = false
+disable_authorization_path = false
+changelog = 2027.01.01.1 首个版本：多生态账号绑定、设备控制与自动化、摄像头全协议接入（ONVIF / RTSP / GB/T 28181），首次配置引导与在线更新（版本说明、手动检查、自动更新）。

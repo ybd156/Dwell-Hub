@@ -1,0 +1,383 @@
+/* 栖居 Dwell-Hub — 首次配置引导 + 系统更新（版本说明 / 自动更新） */
+(function () {
+  'use strict';
+  var QJ = window.QJ, QJV = window.QJV;
+  if (!QJ) return;
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (m) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m];
+    });
+  }
+  function ic(name, cls) { return QJ.ic(name, cls); }
+  function api(method, url, body, timeout) {
+    var ctrl = null, timer = null;
+    var opts = { method: method, headers: { 'Content-Type': 'application/json' } };
+    if (body !== undefined) opts.body = JSON.stringify(body);
+    try {
+      if (typeof AbortController !== 'undefined') { ctrl = new AbortController(); opts.signal = ctrl.signal; }
+    } catch (e) { ctrl = null; }
+    if (ctrl) timer = setTimeout(function () { try { ctrl.abort(); } catch (e) { /* noop */ } }, timeout || 30000);
+    return fetch(url, opts).then(function (res) {
+      return res.text().then(function (t) {
+        var b = null;
+        try { b = t ? JSON.parse(t) : null; } catch (e) { b = null; }
+        if (timer) clearTimeout(timer);
+        return { ok: res.ok, status: res.status, body: b };
+      });
+    }, function (err) {
+      if (timer) clearTimeout(timer);
+      return { ok: false, status: 0, body: { message: '无法连接家庭中枢：' + ((err && err.message) || err) } };
+    });
+  }
+  function msgOf(r) { return (r && r.body && (r.body.message || r.body.error)) || ('请求失败（HTTP ' + (r && r.status) + '）'); }
+  function liveNow() { return !!(QJ.live && QJ.live.mode === 'live'); }
+
+  var TZ = [
+    ['Asia/Shanghai', '中国标准时间 · 北京 / 上海'],
+    ['Asia/Hong_Kong', '中国香港时间'],
+    ['Asia/Taipei', '中国台北时间'],
+    ['Asia/Tokyo', '日本标准时间 · 东京'],
+    ['Asia/Singapore', '新加坡时间'],
+    ['UTC', '协调世界时 UTC'],
+    ['Europe/London', '英国时间 · 伦敦'],
+    ['Europe/Berlin', '中欧时间 · 柏林'],
+    ['America/New_York', '美国东部时间 · 纽约'],
+    ['America/Los_Angeles', '美国太平洋时间 · 洛杉矶']
+  ];
+
+  var ob = QJ.onboarding = {
+    setup: null,
+    update: null,
+    changelog: null,
+    step: 0,
+    form: null,
+    busy: false,
+    error: '',
+    dismissed: false,
+    loadedMode: '',
+    updateBusy: '',
+    toast: null,
+    repaint: null,
+    key: ''
+  };
+
+  /* ================================================================ 首次配置引导 */
+  function loadSetup() {
+    if (!liveNow()) return;
+    api('GET', '/api/v1/setup', undefined, 6000).then(function (r) {
+      if (!r.ok || !r.body) return;
+      ob.setup = r.body;
+      if (ob.setup.needs_setup && !ob.form) {
+        ob.form = {
+          home_name: (ob.setup.home && ob.setup.home.name) || '我的家',
+          timezone: (ob.setup.home && ob.setup.home.timezone) || 'Asia/Shanghai',
+          auto_update: ob.setup.auto_update !== false
+        };
+        ob.step = 0;
+      }
+      renderRoot(true);
+    });
+  }
+
+  function rootEl() {
+    var root = document.getElementById('ob-root');
+    if (!root) {
+      root = document.createElement('div');
+      root.id = 'ob-root';
+      document.body.appendChild(root);
+    }
+    return root;
+  }
+
+  function renderRoot(force) {
+    var root = rootEl();
+    var s = ob.setup;
+    if (!liveNow() || !s || ob.dismissed || (!s.needs_setup && ob.step !== 2)) {
+      if (ob.key !== '') { root.innerHTML = ''; ob.key = ''; }
+      return;
+    }
+    var key = [ob.step, ob.busy, ob.error, ob.form && ob.form.auto_update, ob.form && ob.form.home_name, ob.form && ob.form.timezone].join('|');
+    if (!force && key === ob.key) return;
+    ob.key = key;
+    root.innerHTML = ob.step === 0 ? stepWelcome(s) : (ob.step === 1 ? stepForm(s) : stepDone(s));
+  }
+
+  function stepDots(n) {
+    var out = '';
+    for (var i = 0; i < 3; i++) out += '<i class="' + (i === n ? 'on' : (i < n ? 'done' : '')) + '"></i>';
+    return '<div class="ob-dots" aria-hidden="true">' + out + '</div>';
+  }
+
+  function stepWelcome(s) {
+    var plat = s.platform === 'fnos' ? '飞牛 OS 原生应用' : '独立运行';
+    return '<div class="ob-mask" role="dialog" aria-modal="true" aria-label="首次配置引导">'
+      + '<div class="ob-card">'
+      + '<div class="ob-brand"><span class="ob-logo">' + ic('leaf') + '</span><div><b>栖居 Dwell-Hub</b><span>v' + esc(s.version) + ' · ' + plat + '</span></div></div>'
+      + '<div class="ob-hero"><span class="ob-hero-ic">' + ic('home-2') + '</span><h2>欢迎，先把这个家配置好</h2><p>只需三步：确认家庭信息、选择是否自动更新，就可以开始绑定生态账号与添加设备。</p></div>'
+      + '<ul class="ob-points">'
+      + '<li>' + ic('shield-check') + '<div><b>本地优先</b><span>设备控制、场景与自动化都在家庭中枢内完成</span></div></li>'
+      + '<li>' + ic('link') + '<div><b>多生态接入</b><span>小米米家、格力+、美的美居与 ONVIF / RTSP / 国标摄像头</span></div></li>'
+      + '<li>' + ic('info-circle') + '<div><b>版本自动更新</b><span>版本号按「年份.月份.日.第几次修改」编排，每次更新都附版本说明</span></div></li>'
+      + '</ul>'
+      + stepDots(0)
+      + '<button class="btn" data-ob-act="start">开始配置</button>'
+      + '<p class="ob-hint">之后可在「我的 → 通用设置 / 系统更新」中随时修改。</p>'
+      + '</div></div>';
+  }
+
+  function stepForm(s) {
+    var f = ob.form || {};
+    var opts = TZ.map(function (t) {
+      return '<option value="' + t[0] + '"' + (f.timezone === t[0] ? ' selected' : '') + '>' + t[1] + '（' + t[0] + '）</option>';
+    }).join('');
+    if (f.timezone && !TZ.some(function (t) { return t[0] === f.timezone; })) {
+      opts += '<option value="' + esc(f.timezone) + '" selected>' + esc(f.timezone) + '</option>';
+    }
+    return '<div class="ob-mask" role="dialog" aria-modal="true" aria-label="首次配置引导">'
+      + '<div class="ob-card">'
+      + '<div class="ob-brand"><span class="ob-logo">' + ic('leaf') + '</span><div><b>栖居 Dwell-Hub</b><span>v' + esc(s.version) + ' · 首次配置</span></div></div>'
+      + '<h2 class="ob-title">家庭信息</h2><p class="ob-sub">这些信息只保存在这台家庭中枢里，用来显示家庭名称与计算自动化时间。</p>'
+      + '<div class="field"><label for="ob-home-name">家庭名称</label><input id="ob-home-name" maxlength="32" autocomplete="off" placeholder="例如：我的家" value="' + esc(f.home_name || '') + '"></div>'
+      + '<div class="field"><label for="ob-timezone">所在时区</label><select id="ob-timezone">' + opts + '</select></div>'
+      + '<div class="ob-switch-row"><div><b>自动更新</b><span>发现新版本后自动下载、校验并安装，重启后生效</span></div><button class="sw' + (f.auto_update ? ' on' : '') + '" data-ob-act="toggle-auto" role="switch" aria-checked="' + (!!f.auto_update) + '" aria-label="自动更新"></button></div>'
+      + (ob.error ? '<div class="ob-error" role="alert">' + ic('alert-triangle') + '<span>' + esc(ob.error) + '</span></div>' : '')
+      + stepDots(1)
+      + '<button class="btn" data-ob-act="submit"' + (ob.busy ? ' disabled' : '') + '>' + (ob.busy ? '正在保存…' : '完成配置') + '</button>'
+      + '<button class="btn ghost" data-ob-act="back"' + (ob.busy ? ' disabled' : '') + '>上一步</button>'
+      + '</div></div>';
+  }
+
+  function stepDone(s) {
+    var f = ob.form || {};
+    var tzLabel = f.timezone || (s.home && s.home.timezone) || '—';
+    return '<div class="ob-mask" role="dialog" aria-modal="true" aria-label="首次配置完成">'
+      + '<div class="ob-card">'
+      + '<div class="ob-done-ic">' + ic('circle-check') + '</div>'
+      + '<h2 class="ob-title" style="text-align:center">配置完成</h2><p class="ob-sub" style="text-align:center">家庭中枢已经准备好，接下来可以绑定账号或添加设备。</p>'
+      + '<div class="ob-summary"><div><span>家庭名称</span><b>' + esc((s.home && s.home.name) || f.home_name || '我的家') + '</b></div>'
+      + '<div><span>时区</span><b>' + esc(tzLabel) + '</b></div>'
+      + '<div><span>自动更新</span><b>' + (s.auto_update ? '已开启' : '已关闭') + '</b></div>'
+      + '<div><span>当前版本</span><b>v' + esc(s.version) + '</b></div></div>'
+      + stepDots(2)
+      + '<button class="btn" data-ob-act="finish">进入首页</button>'
+      + '<button class="btn soft" data-ob-act="goto" data-href="#/accounts" style="margin-top:10px">绑定生态账号</button>'
+      + '<button class="btn ghost" data-ob-act="goto" data-href="#/add">添加设备</button>'
+      + '</div></div>';
+  }
+
+  function submitSetup() {
+    if (ob.busy) return;
+    var f = ob.form || {};
+    var name = String(f.home_name || '').trim();
+    if (!name) { ob.error = '请填写家庭名称'; renderRoot(true); return; }
+    if (name.length > 32) { ob.error = '家庭名称最多 32 个字符'; renderRoot(true); return; }
+    ob.busy = true; ob.error = '';
+    renderRoot(true);
+    api('POST', '/api/v1/setup/complete', { home_name: name, timezone: f.timezone, auto_update: !!f.auto_update }).then(function (r) {
+      ob.busy = false;
+      if (!r.ok || !r.body) { ob.error = msgOf(r); renderRoot(true); return; }
+      ob.setup = r.body;
+      ob.step = 2;
+      QJ.live.homeName = (r.body.home && r.body.home.name) || name;
+      if (QJ.live.refresh) QJ.live.refresh();
+      renderRoot(true);
+      if (ob.repaint) ob.repaint();
+    });
+  }
+
+  /* ================================================================ 在线更新 */
+  function loadUpdate() {
+    if (!liveNow()) return;
+    api('GET', '/api/v1/update', undefined, 8000).then(function (r) {
+      if (!r.ok || !r.body) return;
+      ob.update = r.body;
+      if (ob.repaint) ob.repaint();
+    });
+    if (!ob.changelog) {
+      api('GET', '/api/v1/update/changelog', undefined, 8000).then(function (r) {
+        if (!r.ok || !r.body) return;
+        ob.changelog = r.body;
+        if (ob.repaint) ob.repaint();
+      });
+    }
+  }
+
+  function doCheck() {
+    if (ob.updateBusy) return;
+    ob.updateBusy = 'check';
+    if (ob.repaint) ob.repaint();
+    api('POST', '/api/v1/update/check', {}, 30000).then(function (r) {
+      ob.updateBusy = '';
+      if (r.ok && r.body) {
+        ob.update = r.body;
+        if (ob.toast) ob.toast(r.body.last_error ? r.body.last_error : (r.body.available ? '发现新版本 v' + r.body.latest_version : '已是最新版本'), !!r.body.last_error);
+      } else if (ob.toast) ob.toast(msgOf(r), true);
+      if (ob.repaint) ob.repaint();
+    });
+  }
+
+  function doApply() {
+    if (ob.updateBusy) return;
+    ob.updateBusy = 'apply';
+    if (ob.repaint) ob.repaint();
+    if (ob.toast) ob.toast('开始下载并校验更新包…');
+    api('POST', '/api/v1/update/apply', {}, 620000).then(function (r) {
+      ob.updateBusy = '';
+      if (r.ok && r.body) {
+        ob.update = r.body;
+        if (ob.toast) ob.toast('更新已安装，家庭中枢即将重启');
+      } else if (ob.toast) ob.toast('更新失败：' + msgOf(r), true);
+      if (ob.repaint) ob.repaint();
+    });
+  }
+
+  function doToggleAuto() {
+    if (!ob.update || ob.updateBusy) return;
+    var next = !ob.update.auto_update;
+    ob.updateBusy = 'auto';
+    if (ob.repaint) ob.repaint();
+    api('PUT', '/api/v1/update/settings', { auto_update: next }, 8000).then(function (r) {
+      ob.updateBusy = '';
+      if (r.ok && r.body) {
+        ob.update = r.body;
+        if (ob.toast) ob.toast(next ? '已开启自动更新' : '已关闭自动更新');
+      } else if (ob.toast) ob.toast(msgOf(r), true);
+      if (ob.repaint) ob.repaint();
+    });
+  }
+
+  /* ---------------- 轻量 Markdown（仅用于版本说明） ---------------- */
+  function inlineMd(s) {
+    return esc(s)
+      .replace(/`([^`]+)`/g, '<code>$1</code>')
+      .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
+  }
+  function mdToHtml(src) {
+    var lines = String(src || '').replace(/\r/g, '').split('\n');
+    var out = '', inList = false;
+    function closeList() { if (inList) { out += '</ul>'; inList = false; } }
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i];
+      var m;
+      if ((m = line.match(/^#\s+(.*)$/))) { closeList(); out += '<h3>' + inlineMd(m[1]) + '</h3>'; }
+      else if ((m = line.match(/^###\s+(.*)$/))) { closeList(); out += '<h4>' + inlineMd(m[1]) + '</h4>'; }
+      else if ((m = line.match(/^##\s+\[([^\]]+)\](?:\s*[-–—]\s*(.*))?$/))) {
+        closeList();
+        out += '<h3><span class="ob-ver">v' + esc(m[1]) + '</span>' + (m[2] ? '<small>' + esc(m[2]) + '</small>' : '') + '</h3>';
+      }
+      else if ((m = line.match(/^##\s+(.*)$/))) { closeList(); out += '<h3>' + inlineMd(m[1]) + '</h3>'; }
+      else if ((m = line.match(/^\s*[-*]\s+(.*)$/))) { if (!inList) { out += '<ul>'; inList = true; } out += '<li>' + inlineMd(m[1]) + '</li>'; }
+      else if (!line.trim()) { closeList(); }
+      else { closeList(); out += '<p>' + inlineMd(line) + '</p>'; }
+    }
+    closeList();
+    return out;
+  }
+
+  function fmtTime(ms) {
+    if (!ms) return '—';
+    try { return new Date(Number(ms)).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }); } catch (e) { return '—'; }
+  }
+  function fmtBytes(n) {
+    n = Number(n) || 0;
+    if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MB';
+    if (n >= 1024) return (n / 1024).toFixed(0) + ' KB';
+    return n + ' B';
+  }
+
+  QJV.update = function () {
+    var u = ob.update;
+    var cur = (u && u.current_version) || (QJ.live && QJ.live.version) || '—';
+    var head = '<div class="nav"><button class="nav-btn" data-back aria-label="返回">' + ic('arrow-left') + '</button><span class="nav-title">系统更新</span><span class="nav-right"></span></div>';
+    if (!u) {
+      return head + '<div class="empty">' + ic('info-circle') + '<b>正在读取更新状态…</b><span>稍候片刻</span></div>';
+    }
+    var busy = ob.updateBusy;
+    var stateText, stateCls = '';
+    if (busy === 'check') { stateText = '正在检查更新…'; stateCls = 'busy'; }
+    else if (busy === 'apply') { stateText = u.downloading ? ('正在下载更新包 ' + fmtBytes(u.downloaded_bytes) + (u.total_bytes ? ' / ' + fmtBytes(u.total_bytes) : '')) : '正在准备更新…'; stateCls = 'busy'; }
+    else if (u.restart_required) { stateText = '已安装 v' + (u.applied_version || '') + '，等待中枢重启生效'; stateCls = 'ok'; }
+    else if (u.last_error) { stateText = u.last_error; stateCls = 'err'; }
+    else if (u.available) { stateText = '发现新版本 v' + (u.latest_version || ''); stateCls = 'new'; }
+    else if (u.checked_at_ms) { stateText = '已是最新版本'; stateCls = 'ok'; }
+    else { stateText = '尚未检查过更新'; }
+
+    var html = head
+      + '<div class="ob-upd-hero"><div class="ob-upd-ver"><span>当前版本</span><b>v' + esc(cur) + '</b><small>版本号规则：年份.月份.日.第几次修改</small></div>'
+      + '<div class="ob-upd-state ' + stateCls + '">' + (stateCls === 'busy' ? '<i class="ob-spin"></i>' : '') + '<span>' + esc(stateText) + '</span></div>'
+      + '<div class="ob-upd-meta"><span>上次检查 ' + fmtTime(u.checked_at_ms) + '</span><span>更新源 ' + esc(u.repo) + '</span></div>'
+      + (busy === 'apply' && u.total_bytes ? '<div class="ob-bar"><i style="width:' + Math.min(100, Math.round((u.downloaded_bytes / u.total_bytes) * 100)) + '%"></i></div>' : '')
+      + '<div class="ob-upd-btns">'
+      + '<button class="btn soft" data-ob-act="check"' + (busy ? ' disabled' : '') + '>' + (busy === 'check' ? '检查中…' : '检查更新') + '</button>'
+      + (u.available || u.restart_required ? '<button class="btn" data-ob-act="apply"' + (busy || u.restart_required ? ' disabled' : '') + '>' + (busy === 'apply' ? '更新中…' : (u.restart_required ? '等待重启' : '立即更新')) + '</button>' : '')
+      + '</div></div>'
+      + '<div class="info-card"><div class="info-row"><span>自动更新</span><button class="sw' + (u.auto_update ? ' on' : '') + '" data-ob-act="auto" role="switch" aria-checked="' + (!!u.auto_update) + '" aria-label="自动更新"' + (busy ? ' disabled' : '') + '></button></div>'
+      + '<div class="info-row"><span>更新内容</span><b>' + (u.auto_update ? '发现新版本后自动下载安装' : '仅提示，由你手动更新') + '</b></div>'
+      + '<div class="info-row"><span>生效方式</span><b>替换程序与前端资源后自动重启</b></div></div>';
+
+    if (u.available && u.notes) {
+      html += '<div class="sec-head" style="margin-top:18px"><h2 class="sec-title" style="font-size:15px">新版本 v' + esc(u.latest_version) + ' 说明</h2>' + (u.published_at ? '<span class="sec-note">' + esc(String(u.published_at).slice(0, 10)) + '</span>' : '') + '</div>'
+        + '<div class="card ob-notes">' + mdToHtml(u.notes) + '</div>';
+    }
+    var cl = ob.changelog && ob.changelog.changelog;
+    html += '<div class="sec-head" style="margin-top:18px"><h2 class="sec-title" style="font-size:15px">更新记录</h2><span class="sec-note">每次更新附版本说明</span></div>';
+    if (cl) {
+      var firstVer = cl.indexOf('## [');
+      if (firstVer > 0) cl = cl.slice(firstVer);
+      html += '<div class="card ob-notes ob-changelog">' + mdToHtml(cl) + '</div>';
+    }
+    else html += '<div class="info-card"><div class="info-row"><span>更新记录</span><b>正在读取…</b></div></div>';
+    html += '<p class="ob-foot-note">' + esc('更新包来自 GitHub Releases，安装前会校验 SHA-256；校验不通过不会替换任何文件。飞牛 OS 上由应用中心守护进程负责重启，独立运行时 dwelld 会自行拉起新进程。') + '</p>';
+    return html;
+  };
+
+  /* ================================================================ 事件 */
+  function onClick(e) {
+    var el = e.target && e.target.closest ? e.target.closest('[data-ob-act]') : null;
+    if (!el) return;
+    var act = el.getAttribute('data-ob-act');
+    if (act === 'start') { ob.step = 1; renderRoot(true); e.preventDefault(); return; }
+    if (act === 'back') { ob.step = 0; ob.error = ''; renderRoot(true); e.preventDefault(); return; }
+    if (act === 'toggle-auto') { if (ob.form) { ob.form.auto_update = !ob.form.auto_update; renderRoot(true); } e.preventDefault(); return; }
+    if (act === 'submit') { submitSetup(); e.preventDefault(); return; }
+    if (act === 'finish' || act === 'goto') {
+      ob.dismissed = true;
+      renderRoot(true);
+      if (act === 'goto') {
+        var href = el.getAttribute('data-href');
+        if (href) location.hash = href;
+      }
+      e.preventDefault();
+      return;
+    }
+    if (act === 'check') { doCheck(); e.preventDefault(); return; }
+    if (act === 'apply') { doApply(); e.preventDefault(); return; }
+    if (act === 'auto') { doToggleAuto(); e.preventDefault(); return; }
+  }
+  function onInput(e) {
+    if (!ob.form || !e.target) return;
+    if (e.target.id === 'ob-home-name') ob.form.home_name = e.target.value;
+    if (e.target.id === 'ob-timezone') ob.form.timezone = e.target.value;
+  }
+  document.addEventListener('click', onClick);
+  document.addEventListener('input', onInput);
+  document.addEventListener('change', onInput);
+
+  ob.paint = function () {
+    if (!liveNow()) {
+      ob.setup = null; ob.update = null; ob.loadedMode = ''; ob.dismissed = false; ob.key = '';
+      renderRoot(true);
+      return;
+    }
+    var key = (QJ.live.version || '');
+    if (ob.loadedMode !== key) {
+      ob.loadedMode = key;
+      loadSetup();
+      loadUpdate();
+    }
+    renderRoot(false);
+  };
+  ob.refresh = function () { ob.loadedMode = ''; ob.paint(); };
+  ob.init = function (toast, repaint) { ob.toast = toast; ob.repaint = repaint; ob.paint(); };
+})();

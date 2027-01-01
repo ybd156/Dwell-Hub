@@ -1,0 +1,17 @@
+#!/bin/bash
+# 栖居 Dwell-Hub - runs after the package files were removed.
+set -u
+. "$(dirname "$0")/_lib"
+
+case "$(printf '%s' "${wizard_remove_data:-false}" | tr '[:upper:]' '[:lower:]')" in
+true | 1 | yes | on)
+    log_info "Removing accounts, devices, scenes, cameras and recordings from ${PKGVAR}."
+    rm -rf "${PKGVAR}/data" "${PKGVAR}/updates" 2>/dev/null || true
+    rm -f "${PKGVAR}/hub.json" "${PKGVAR}/update.env" "${PKGVAR}/dwelld.log" "${PKGVAR}/VERSION" "${PKGVAR}/dwelld.pid" "${PKGVAR}/dwelld.child.pid" 2>/dev/null || true
+    ;;
+*)
+    log_info "Data was kept in ${PKGVAR}."
+    ;;
+esac
+log_info "${APPNAME} removed."
+exit 0

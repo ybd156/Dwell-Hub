@@ -1,0 +1,37 @@
+#!/bin/bash
+# 栖居 Dwell-Hub - runs after package files are installed. Idempotent.
+set -u
+. "$(dirname "$0")/_lib"
+
+SERVER_BIN="${APPDEST}/bin/dwelld"
+VERSION_FILE="${PKGVAR}/VERSION"
+
+mkdir -p "${PKGVAR}" "${PKGVAR}/data" || fail "无法创建应用数据目录 ${PKGVAR}。"
+chmod 750 "${PKGVAR}" 2>/dev/null || true
+chmod 700 "${PKGVAR}/data" 2>/dev/null || true
+
+[ -f "${SERVER_BIN}" ] || fail "应用文件缺失：${SERVER_BIN}"
+chmod 755 "${SERVER_BIN}" || fail "无法为 dwelld 设置可执行权限。"
+chmod 755 "${APPDEST}/bin" 2>/dev/null || true
+
+if [ -d "${APPDEST}/www" ]; then
+    find "${APPDEST}/www" -type d -exec chmod 755 {} + 2>/dev/null || true
+    find "${APPDEST}/www" -type f -exec chmod 644 {} + 2>/dev/null || true
+fi
+
+SERVER_VERSION="$("${SERVER_BIN}" --version 2>/dev/null | head -n 1 || true)"
+if [ -z "${SERVER_VERSION}" ]; then
+    fail "dwelld 二进制无法执行，安装包可能已损坏。"
+fi
+log_info "Bundled ${SERVER_VERSION}."
+
+[ -f "${PKGVAR}/hub.json" ] || printf '{}\n' >"${PKGVAR}/hub.json"
+printf '%s\n' "${TRIM_APPVER:-unknown}" >"${VERSION_FILE}"
+chmod 644 "${VERSION_FILE}" 2>/dev/null || true
+
+if [ -n "${wizard_auto_update:-}" ] && [ -f "${CMD_DIR}/config_callback" ]; then
+    bash "${CMD_DIR}/config_callback" || log_error "无法保存安装向导中的设置。"
+fi
+
+log_info "Installation of ${APPNAME} ${TRIM_APPVER:-} finished."
+exit 0

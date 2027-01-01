@@ -21,3 +21,6 @@ hub/data-real/
 
 # 运行期 PID 与日志
 .run/
+
+# 发布产物与打包缓存
+dist/

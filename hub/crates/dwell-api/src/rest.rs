@@ -37,7 +37,7 @@ pub(crate) struct AppState {
 #[derive(Debug, Serialize)]
 pub(crate) struct HealthResponse {
     pub status: &'static str,
-    pub version: &'static str,
+    pub version: String,
     pub uptime_ms: u64,
     pub backend_ok: bool,
     /// 是否连接的是进程内模拟家居；`true` 时设备均为模拟设备，不代表真机在线。
@@ -105,7 +105,7 @@ pub(crate) async fn health(State(state): State<AppState>) -> Json<HealthResponse
     let backend_ok = state.backend.ping();
     Json(HealthResponse {
         status: "ok",
-        version: env!("CARGO_PKG_VERSION"),
+        version: crate::update::current_version(),
         uptime_ms: state.started.elapsed().as_millis() as u64,
         backend_ok,
         simulated: state.backend.simulated(),
@@ -165,7 +165,7 @@ fn device_not_found(id: &str) -> Response {
 }
 
 /// 把 `Json` 提取失败统一成 JSON 错误体：超限 413，其余（语法错误、缺字段、Content-Type 不对）400。
-fn json_rejection(rejection: JsonRejection) -> Response {
+pub(crate) fn json_rejection(rejection: JsonRejection) -> Response {
     let status = rejection.status();
     if status == StatusCode::PAYLOAD_TOO_LARGE {
         ErrorBody::new(
@@ -214,7 +214,7 @@ pub(crate) async fn post_command(
 // ----------------------------------------------------------------------
 
 /// 把应用层错误映射为统一的 JSON 错误体与 HTTP 状态码。
-fn app_error(err: AppError) -> Response {
+pub(crate) fn app_error(err: AppError) -> Response {
     match err {
         AppError::NotFound(msg) => ErrorBody::new("not_found", msg).respond(StatusCode::NOT_FOUND),
         AppError::Invalid(msg) => {

@@ -264,7 +264,8 @@
       + menu('moon', '#E4E9F7', '#4B5B8F', '免打扰', st.dnd ? '22:00–07:00' : '未开启', 'data-act="toggle-setting" data-key="dnd"')
       + '</div><div class="menu menu-c">'
       + menu('settings', '#ECEAE3', '#5E6A62', '通用设置', '', 'data-act="open-settings"')
-      + menu('info-circle', '#ECEAE3', '#5E6A62', '关于栖居', 'v' + ((QJ.live && QJ.live.version) || '0.1.0'), 'data-act="about"')
+      + menu('info-circle', '#ECEAE3', '#5E6A62', '系统更新', 'v' + ((QJ.live && QJ.live.version) || '—'), 'data-go="#/update"')
+      + menu('info-circle', '#ECEAE3', '#5E6A62', '关于栖居', 'v' + ((QJ.live && QJ.live.version) || '—'), 'data-act="about"')
       + '</div>';
   };
 

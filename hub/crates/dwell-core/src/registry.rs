@@ -113,6 +113,11 @@ impl DeviceRegistry {
         self.inner.read().unwrap().home.clone()
     }
 
+    /// 更新家庭基础信息（首次配置引导里保存的名称/时区）。
+    pub fn set_home(&self, home: HomeInfo) {
+        self.inner.write().unwrap().home = home;
+    }
+
     /// 全量快照，按 id 排序，保证输出稳定。
     pub fn snapshot(&self) -> HomeSnapshot {
         let guard = self.inner.read().unwrap();

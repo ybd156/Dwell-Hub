@@ -17,7 +17,7 @@
 
   var TABS = [['home', 'home', '首页'], ['smart', 'sparkles', '智能'], ['security', 'shield-check', '安防'], ['energy', 'bolt', '能源'], ['me', 'user', '我的']];
   var TAB_OF = { home: 1, smart: 1, security: 1, energy: 1, me: 1 };
-  var ROUTES = ['home', 'room', 'devices', 'device', 'camera', 'smart', 'security', 'energy', 'messages', 'me', 'family', 'ecosystems', 'accounts', 'add'];
+  var ROUTES = ['home', 'room', 'devices', 'device', 'camera', 'smart', 'security', 'energy', 'messages', 'me', 'family', 'ecosystems', 'accounts', 'add', 'update'];
 
   var current = { name: '', param: '', hash: '' };
   var stack = [], pending = 'push';
@@ -1113,6 +1113,7 @@
   renderSidebar();
   if (wide.addEventListener) wide.addEventListener('change', renderSidebar);
   else if (wide.addListener) wide.addListener(renderSidebar);
-  if (QJ.live && QJ.live.attach) QJ.live.attach({ paint: function () { paint(true); renderSidebar(); }, toast: toast });
+  if (QJ.live && QJ.live.attach) QJ.live.attach({ paint: function () { paint(true); renderSidebar(); if (QJ.onboarding) QJ.onboarding.paint(); }, toast: toast });
+  if (QJ.onboarding) QJ.onboarding.init(toast, function () { paint(true); renderSidebar(); });
   renderRoute();
 })();

@@ -1,0 +1,6 @@
+#!/bin/bash
+# 栖居 Dwell-Hub - runs before package files are installed.
+set -u
+. "$(dirname "$0")/_lib"
+log_info "Preparing to install ${APPNAME} ${TRIM_APPVER:-}."
+exit 0

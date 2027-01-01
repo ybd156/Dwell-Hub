@@ -23,6 +23,8 @@ mod config;
 mod error;
 mod metrics;
 mod rest;
+mod setup;
+mod update;
 mod ws;
 
 use std::sync::Arc;
@@ -50,6 +52,10 @@ pub use dwell_camera::{
 pub use config::ApiConfig;
 pub use error::{ApiError, ErrorBody};
 pub use metrics::ApiMetrics;
+pub use setup::{SetupCompleteRequest, SetupStatus};
+pub use update::{
+    current_version, display_version, ChangelogView, UpdateSettingsBody, UpdateStatus, CHANGELOG,
+};
 pub use rest::MAX_BODY_BYTES;
 
 use rest::AppState;
@@ -154,6 +160,13 @@ fn build_router(
         .route("/cameras/{id}/recordings", get(cam::camera_recordings))
         .route("/cameras/{id}/recordings/{segment}/file", get(cam::camera_recording_file))
         .route("/cameras/{id}/talk", get(cam::camera_talk))
+        .route("/setup", get(setup::get_setup))
+        .route("/setup/complete", post(setup::complete_setup))
+        .route("/update", get(update::get_update))
+        .route("/update/check", post(update::check_update))
+        .route("/update/apply", post(update::apply_update))
+        .route("/update/settings", put(update::put_update_settings))
+        .route("/update/changelog", get(update::get_changelog))
         .route("/ws", get(ws::ws_handler))
         .fallback(rest::api_not_found)
         .method_not_allowed_fallback(rest::method_not_allowed)

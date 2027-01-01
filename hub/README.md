@@ -65,7 +65,13 @@ cargo build -p dwelld
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/health` | `{"status":"ok","version":"0.1.0","uptime_ms":…,"backend_ok":true,"simulated":false}`；`--sim` 启动时 `simulated:true`，前端据此显示“模拟中枢 · 模拟设备（非真机）” |
+| GET | `/health` | `{"status":"ok","version":"2027.01.01.1","uptime_ms":…,"backend_ok":true,"simulated":false}`；`version` 为展示版本（年份.月份.日.第几次修改）；`--sim` 启动时 `simulated:true`，前端据此显示“模拟中枢 · 模拟设备（非真机）” |
+| GET · POST | `/setup`、`/setup/complete` | 首次配置引导：`{needs_setup,completed,simulated,version,home,devices,accounts,cameras,auto_update,platform,data_dir}`；只有未完成引导且无设备/账号/摄像头时才 `needs_setup:true`。`complete` 提交 `{home_name,timezone,auto_update}`，写入 `setup.completed`、`home.profile`、`update.config` 并广播 `app_changed` |
+| GET | `/update` | 更新状态 `{current_version,latest_version,available,auto_update,repo,release_url,notes,published_at,checked_at_ms,downloading,downloaded_bytes,total_bytes,last_error,applied_version,restart_required}` |
+| POST | `/update/check` | 立即联网检查（GitHub Releases，匿名限流时回退网页跳转 + 原始 CHANGELOG）；结果写入状态并返回 |
+| POST | `/update/apply` | 下载 `dwell-hub-<版本>-linux-x86_64.tar.gz`、校验 `.sha256`、替换二进制与 `www/` 后重启；失败返回错误信息 |
+| PUT | `/update/settings {"auto_update":bool}` | 持久化自动更新开关到 settings `update.config`，返回最新状态 |
+| GET | `/update/changelog` | `{current_version,changelog}`：内置 `CHANGELOG.md` 原文，供更新记录页展示 |
 | GET | `/snapshot` | `HomeSnapshot { home, devices[], seq, server_time }` |
 | GET | `/devices` · `/devices/{id}` | 设备列表 / 单台（`id` 形如 `mijia:100000000001`，URL 中 `:` 可编码为 `%3A`） |
 | GET | `/adapters` | 各生态 `AdapterHealth { eco, connected, detail, last_seen_at }`，对应「生态接入」页 |
@@ -154,7 +160,7 @@ cargo build -p dwelld
 
 ```bash
 cd hub && source ./env.sh
-cargo test --workspace                                   # 309 passed, 0 failed, 2 ignored
+cargo test --workspace                                   # 311 passed, 0 failed, 2 ignored
 cargo clippy --workspace --all-targets -- -D warnings    # 0 警告
 cargo build --release -p dwelld
 node scripts/e2e-sim.mjs target/release/dwelld            # 模拟家居端到端验收，报告写入 target/e2e-sim-report.json
@@ -164,7 +170,7 @@ node scripts/e2e-sim.mjs target/release/dwelld            # 模拟家居端到�
 
 | 指标 | 结果 |
 |---|---|
-| `cargo test --workspace` | **309 passed / 0 failed / 2 ignored**（含应用层持久化、场景执行、自动化边沿/定时、安防消息、并发读、账号绑定、摄像头等回归；2 项 ignored 为需外部环境的用例） |
+| `cargo test --workspace` | **311 passed / 0 failed / 2 ignored**（含应用层持久化、场景执行、自动化边沿/定时、安防消息、并发读、账号绑定、摄像头等回归；2 项 ignored 为需外部环境的用例） |
 | `cargo clippy --workspace --all-targets -- -D warnings` | 0 警告 |
 | e2e（模拟家居） | **39 / 39 通过** |
 | 命令往返延迟（release 构建，回环，每生态串行 30 次共 90 次） | 米家 P50 43.9 ms / P95 44.5 ms；美的 P50 0.6 ms / P95 1.2 ms；格力 P50 0.5 ms / P95 0.6 ms；整体 P50 0.6 ms / P95 44.4 ms / max 44.5 ms（目标 < 150 ms） |
@@ -190,7 +196,8 @@ node scripts/e2e-sim.mjs target/release/dwelld            # 模拟家居端到�
 - 只实现了三生态接入（局域网直连为主，米家另含云端 MIoT 属性兜底），不含涂鸦、水星安防私有云协议、ESP32 自研设备；不含推送。
 - 小米只支持挂在中枢网关下的设备；不支持蓝牙单点、红外、虚拟设备，也不支持通过多模网关的 XiaomiGateway3 路径。
 - 美的只支持 M-Smart v3 的空调/电热水器/燃气热水器（局域网 UDP 自动发现已做，TLS 新固件、定时器等未做）；格力只做 UDP 7000（云 MQTT、红外未做）。
-- 前端实时模式已接通设备快照 / WS 推送 / 设备命令 / 适配器状态 / 场景 / 自动化 / 安防 / 消息 / 摄像头 / 账号绑定；能源页如实显示未接入计量，多成员、NVR 录像检索等尚未接入。页面不内置演示数据，未连接中枢时只显示连接引导。
+- 在线更新只支持 x86_64 Linux：依赖 `tar` 解包与替换 `dwelld` 所在目录及 `static_dir` 的写权限；更新源为 GitHub Releases（可用环境变量 `DWELL_UPDATE_REPO` 改仓库）；未做增量包、签名（仅 SHA-256 完整性）与灰度。`DWELL_AUTO_UPDATE=true|false` 可在启动时覆盖自动更新开关（飞牛安装/设置向导写入 `update.env`）。
+- 前端实时模式已接通设备快照 / WS 推送 / 设备命令 / 适配器状态 / 场景 / 自动化 / 安防 / 消息 / 摄像头 / 账号绑定 / 首次配置引导 / 在线更新；能源页如实显示未接入计量，多成员、NVR 录像检索等尚未接入。页面不内置演示数据，未连接中枢时只显示连接引导。
 - 模拟后端（`dwell-sim`）是静态属性存储：热水器断电后仅 `on` 变为 `false`，`heating` 仍为 `true`、`power_w` 仍为 `2000`、`remain_min` 仍为 `95`。前端已按 `on` 派生「已关闭 / 0 W / 剩余 —」的显示，接入真机后这些派生属性应以后端上报为准。
 
 ## 7. 未验证与风险（上真机前必读）

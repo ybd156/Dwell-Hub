@@ -1,0 +1,26 @@
+#!/bin/bash
+# 栖居 Dwell-Hub for fnOS - shared helpers for the lifecycle scripts (sourced, never executed).
+APPNAME="${TRIM_APPNAME:-dwellhub}"
+APPDEST="${TRIM_APPDEST:-/var/apps/${APPNAME}/target}"
+PKGVAR="${TRIM_PKGVAR:-/var/apps/${APPNAME}/var}"
+PKGTMP="${TRIM_PKGTMP:-/var/apps/${APPNAME}/tmp}"
+PKGETC="${TRIM_PKGETC:-/var/apps/${APPNAME}/etc}"
+CMD_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || true)"
+[ -n "${CMD_DIR}" ] || CMD_DIR="/var/apps/${APPNAME}/cmd"
+DWELL_SCRIPT="${DWELL_SCRIPT:-${0##*/}}"
+
+dwell_log() {
+    local level="$1"
+    shift
+    printf '[%s] [%s] [%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "${DWELL_SCRIPT}" "${level}" "$*"
+}
+log_info() { dwell_log INFO "$@"; }
+log_error() { dwell_log ERROR "$@" >&2; }
+fail() {
+    local message="$1"
+    log_error "${message}"
+    if [ -n "${TRIM_TEMP_LOGFILE:-}" ]; then
+        printf '%s\n' "${message}" >"${TRIM_TEMP_LOGFILE}" 2>/dev/null || true
+    fi
+    exit 1
+}

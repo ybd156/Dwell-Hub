@@ -21,7 +21,7 @@ async fn health_reports_version_uptime_and_backend_state() {
     let (status, body) = call_json(&app, get("/api/v1/health")).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["status"], "ok");
-    assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(body["version"], dwell_api::current_version());
     assert!(
         body["uptime_ms"].is_u64(),
         "uptime_ms should be a number: {body}"

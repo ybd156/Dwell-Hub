@@ -1,0 +1,17 @@
+#!/bin/bash
+# 栖居 Dwell-Hub - applies settings collected by wizard/config.
+# The wizard answers arrive as environment variables (wizard_*). The service reads
+# the auto-update preference from update.env at launch; the in-app switch keeps
+# persisting to the database and remains the source of truth while running.
+set -u
+. "$(dirname "$0")/_lib"
+
+mkdir -p "${PKGVAR}" || fail "无法创建数据目录 ${PKGVAR}。"
+case "$(printf '%s' "${wizard_auto_update:-true}" | tr '[:upper:]' '[:lower:]')" in
+false | 0 | no | off) val=false ;;
+*) val=true ;;
+esac
+printf 'export DWELL_AUTO_UPDATE=%s\n' "${val}" >"${PKGVAR}/update.env"
+chmod 644 "${PKGVAR}/update.env" 2>/dev/null || true
+log_info "Auto update set to ${val}."
+exit 0

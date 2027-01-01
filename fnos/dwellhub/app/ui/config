@@ -1,0 +1,17 @@
+{
+  ".url": {
+    "dwellhub.main": {
+      "title": "栖居 Dwell-Hub",
+      "icon": "images/icon_{0}.png",
+      "type": "iframe",
+      "protocol": "",
+      "gatewayPrefix": "/app/dwellhub",
+      "gatewaySocket": "app.sock",
+      "url": "/app/dwellhub",
+      "allUsers": false,
+      "control": {
+        "accessPerm": "editable"
+      }
+    }
+  }
+}

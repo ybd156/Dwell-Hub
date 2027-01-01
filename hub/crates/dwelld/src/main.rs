@@ -8,6 +8,7 @@
 mod account;
 mod config;
 mod hub;
+mod update;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -34,6 +35,7 @@ struct Args {
     static_dir: Option<PathBuf>,
     data_dir: Option<PathBuf>,
     help: bool,
+    version: bool,
 }
 
 const HELP: &str = "\
@@ -49,6 +51,7 @@ const HELP: &str = "\
   --bind <addr:port>    监听地址；模拟模式默认 127.0.0.1:8787，真机模式默认取配置文件或 0.0.0.0:8787
   --static-dir <dir>    前端原型静态目录（默认自动寻找仓库根目录的 index.html）
   --data-dir <dir>      真机模式数据目录（SQLite + master.key），默认 ./data 或配置文件 data_dir
+  --version             显示版本号（年份.月份.日.第几次修改）并退出
   -h, --help            显示本帮助
 
 环境变量：
@@ -83,6 +86,7 @@ fn parse_args<I: IntoIterator<Item = String>>(iter: I) -> anyhow::Result<Args> {
                 ))
             }
             "-h" | "--help" => args.help = true,
+            "--version" | "-V" => args.version = true,
             other => bail!("未知参数：{other}（用 --help 查看用法）"),
         }
     }
@@ -266,7 +270,15 @@ async fn run_real(args: &Args) -> anyhow::Result<()> {
     info!(db = %db_path.display(), "本地存储已打开");
     let store = Arc::new(store);
 
-    let registry = DeviceRegistry::new(file.home.to_info());
+    // 首次配置引导里保存的家庭信息优先于配置文件。
+    let mut home = file.home.to_info();
+    if let Ok(Some(saved)) = store.get_setting("home.profile") {
+        match serde_json::from_str::<HomeInfo>(&saved) {
+            Ok(h) if !h.name.trim().is_empty() => home = h,
+            _ => warn!("已保存的家庭信息无法解析，使用配置文件默认值"),
+        }
+    }
+    let registry = DeviceRegistry::new(home);
     let mut adapters: Vec<ManagedAdapter> = Vec::new();
 
     // 每个生态独立初始化：某个生态配置有误或凭据失效，只跳过它，不影响其它生态。
@@ -354,18 +366,6 @@ async fn run_real(args: &Args) -> anyhow::Result<()> {
         });
     }
 
-    let hub = Arc::new(
-        Hub::new(registry, adapters, Some(store.clone())).with_cameras(cameras),
-    );
-    let preloaded = hub.preload_from_store();
-    info!(devices = preloaded, "已从本地存储预载设备影子");
-    let mut handles = hub.spawn_adapters(shutdown.clone());
-    handles.push(hub.spawn_automation_engine(shutdown.clone()));
-    if let Some(h) = hub.spawn_camera_events(shutdown.clone()) {
-        handles.push(h);
-    }
-    account::spawn_renewal_scheduler(store.clone(), shutdown.clone(), hub.clone());
-
     let bind_text = args
         .bind
         .clone()
@@ -386,6 +386,42 @@ async fn run_real(args: &Args) -> anyhow::Result<()> {
             })
         })
         .or_else(default_static_dir);
+
+    // 在线更新：auto_update 持久化在 settings 的 update.config，默认开启。
+    // 飞牛 OS 安装/设置向导写入的 update.env 通过 DWELL_AUTO_UPDATE 在启动时注入；未设置时以数据库为准。
+    let env_auto_update = std::env::var("DWELL_AUTO_UPDATE")
+        .ok()
+        .and_then(|v| match v.trim().to_ascii_lowercase().as_str() {
+            "true" | "1" | "yes" | "on" => Some(true),
+            "false" | "0" | "no" | "off" => Some(false),
+            _ => None,
+        });
+    let auto_update = env_auto_update.unwrap_or_else(|| {
+        store
+            .get_setting("update.config")
+            .ok()
+            .flatten()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .and_then(|v| v.get("auto_update").and_then(|b| b.as_bool()))
+            .unwrap_or(true)
+    });
+    let updater = update::UpdateManager::new(data_dir.clone(), static_dir.clone(), auto_update);
+
+    let hub = Arc::new(
+        Hub::new(registry, adapters, Some(store.clone()))
+            .with_cameras(cameras)
+            .with_update(updater.clone())
+            .with_data_dir(data_dir.clone()),
+    );
+    let preloaded = hub.preload_from_store();
+    info!(devices = preloaded, "已从本地存储预载设备影子");
+    let mut handles = hub.spawn_adapters(shutdown.clone());
+    handles.push(hub.spawn_automation_engine(shutdown.clone()));
+    if let Some(h) = hub.spawn_camera_events(shutdown.clone()) {
+        handles.push(h);
+    }
+    account::spawn_renewal_scheduler(store.clone(), shutdown.clone(), hub.clone());
+    update::spawn_auto_update(updater.clone(), shutdown.clone());
     let api_cfg = ApiConfig {
         bind: parse_bind(&bind_text)?,
         static_dir,
@@ -414,6 +450,10 @@ async fn main() -> anyhow::Result<()> {
     };
     if args.help {
         print!("{HELP}");
+        return Ok(());
+    }
+    if args.version {
+        println!("dwelld {}", dwell_api::current_version());
         return Ok(());
     }
     if !args.sim && args.config.is_none() {

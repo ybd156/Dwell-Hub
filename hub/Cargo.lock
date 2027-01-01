@@ -469,7 +469,7 @@ dependencies = [
 
 [[package]]
 name = "dwell-account"
-version = "0.1.0"
+version = "2027.1.1+1"
 dependencies = [
  "aes",
  "axum",
@@ -491,7 +491,7 @@ dependencies = [
 
 [[package]]
 name = "dwell-api"
-version = "0.1.0"
+version = "2027.1.1+1"
 dependencies = [
  "async-trait",
  "axum",
@@ -514,7 +514,7 @@ dependencies = [
 
 [[package]]
 name = "dwell-camera"
-version = "0.1.0"
+version = "2027.1.1+1"
 dependencies = [
  "base64 0.22.1",
  "md-5",
@@ -531,7 +531,7 @@ dependencies = [
 
 [[package]]
 name = "dwell-core"
-version = "0.1.0"
+version = "2027.1.1+1"
 dependencies = [
  "async-trait",
  "serde",
@@ -543,7 +543,7 @@ dependencies = [
 
 [[package]]
 name = "dwell-gree"
-version = "0.1.0"
+version = "2027.1.1+1"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -560,7 +560,7 @@ dependencies = [
 
 [[package]]
 name = "dwell-midea"
-version = "0.1.0"
+version = "2027.1.1+1"
 dependencies = [
  "aes",
  "async-trait",
@@ -580,7 +580,7 @@ dependencies = [
 
 [[package]]
 name = "dwell-sim"
-version = "0.1.0"
+version = "2027.1.1+1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -598,7 +598,7 @@ dependencies = [
 
 [[package]]
 name = "dwell-store"
-version = "0.1.0"
+version = "2027.1.1+1"
 dependencies = [
  "async-trait",
  "chacha20poly1305",
@@ -618,7 +618,7 @@ dependencies = [
 
 [[package]]
 name = "dwell-xiaomi"
-version = "0.1.0"
+version = "2027.1.1+1"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -643,7 +643,7 @@ dependencies = [
 
 [[package]]
 name = "dwelld"
-version = "0.1.0"
+version = "2027.1.1+1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -659,8 +659,10 @@ dependencies = [
  "dwell-xiaomi",
  "hex",
  "rcgen",
+ "reqwest",
  "serde",
  "serde_json",
+ "sha2",
  "tokio",
  "tokio-util",
  "tracing",

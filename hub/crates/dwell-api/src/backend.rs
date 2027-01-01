@@ -295,6 +295,45 @@ pub trait HubBackend: Send + Sync + 'static {
         ))
     }
 
+    // ------------------------------------------------------------------
+    // 首次配置引导 / 在线更新：默认已初始化、不支持更新，测试替身无需关心。
+    // ------------------------------------------------------------------
+
+    /// 首次配置引导状态。
+    async fn setup_status(&self) -> Result<crate::SetupStatus, AppError> {
+        Ok(crate::SetupStatus::default())
+    }
+
+    /// 完成首次配置引导（保存家庭信息、自动更新开关并写入完成标记）。
+    async fn complete_setup(
+        &self,
+        _req: crate::SetupCompleteRequest,
+    ) -> Result<crate::SetupStatus, AppError> {
+        Err(AppError::Unsupported(
+            "backend does not support setup wizard".into(),
+        ))
+    }
+
+    /// 读取缓存的更新状态（不联网）。
+    async fn update_status(&self) -> Result<crate::UpdateStatus, AppError> {
+        Err(AppError::Unsupported("backend does not support updates".into()))
+    }
+
+    /// 立即联网检查新版本。
+    async fn check_update(&self) -> Result<crate::UpdateStatus, AppError> {
+        Err(AppError::Unsupported("backend does not support updates".into()))
+    }
+
+    /// 下载并应用已发现的新版本。
+    async fn apply_update(&self) -> Result<crate::UpdateStatus, AppError> {
+        Err(AppError::Unsupported("backend does not support updates".into()))
+    }
+
+    /// 开启/关闭自动更新。
+    async fn save_update_settings(&self, _auto_update: bool) -> Result<crate::UpdateStatus, AppError> {
+        Err(AppError::Unsupported("backend does not support updates".into()))
+    }
+
     /// 启动生态 OAuth 授权（当前仅小米米家）。
     async fn start_account_oauth(&self, _req: OAuthStartRequest) -> Result<OAuthStartView, AppError> {
         Err(AppError::Unsupported(

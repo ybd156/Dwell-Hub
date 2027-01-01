@@ -1,0 +1,117 @@
+#!/bin/bash
+# 栖居 Dwell-Hub for fnOS - service entry: main start|stop|restart|status
+# "start" detaches a tiny supervisor that runs dwelld in the foreground and
+# respawns it when the process exits with code 75 (online update requested a restart).
+set -u
+. "$(dirname "$0")/_lib"
+
+SERVER_BIN="${APPDEST}/bin/dwelld"
+WWW_DIR="${APPDEST}/www"
+DATA_DIR="${PKGVAR}/data"
+CONFIG_FILE="${PKGVAR}/hub.json"
+PID_FILE="${PKGVAR}/dwelld.pid"
+CHILD_PID_FILE="${PKGVAR}/dwelld.child.pid"
+LOG_FILE="${PKGVAR}/dwelld.log"
+UPDATE_ENV="${PKGVAR}/update.env"
+DWELL_BIND="${DWELL_FNOS_BIND:-0.0.0.0:8787}"
+
+alive() {
+    local pid="$1"
+    [ -n "${pid}" ] || return 1
+    [ -d "/proc/${pid}" ] || return 1
+    local st
+    st="$(awk '{print $3}' "/proc/${pid}/stat" 2>/dev/null || true)"
+    case "${st}" in Z|X|'') return 1 ;; esac
+    kill -0 "${pid}" 2>/dev/null
+}
+
+supervise() {
+    local child rc
+    trap 'if [ -n "${child:-}" ] && kill -0 "${child}" 2>/dev/null; then kill -TERM "${child}" 2>/dev/null || true; fi' TERM INT
+    while true; do
+        export DWELL_SUPERVISED=1
+        export DWELL_PLATFORM=fnos
+        if [ -f "${UPDATE_ENV}" ]; then
+            # written by config_callback from the settings wizard: export DWELL_AUTO_UPDATE=true|false
+            . "${UPDATE_ENV}" 2>/dev/null || true
+        fi
+        cd "${PKGVAR}" || exit 1
+        "${SERVER_BIN}" --config "${CONFIG_FILE}" --static-dir "${WWW_DIR}" --data-dir "${DATA_DIR}" --bind "${DWELL_BIND}" &
+        child=$!
+        printf '%s\n' "${child}" >"${CHILD_PID_FILE}"
+        wait "${child}"
+        rc=$?
+        child=""
+        rm -f "${CHILD_PID_FILE}"
+        if [ "${rc}" -eq 75 ]; then
+            log_info "dwelld requested a restart after update; respawning in 1s."
+            sleep 1
+            continue
+        fi
+        log_info "dwelld exited with code ${rc}; supervisor stopping."
+        break
+    done
+    rm -f "${PID_FILE}"
+}
+
+do_start() {
+    local pid
+    pid="$(cat "${PID_FILE}" 2>/dev/null || true)"
+    if alive "${pid}"; then
+        log_info "dwelld is already running (pid ${pid})."
+        return 0
+    fi
+    [ -x "${SERVER_BIN}" ] || fail "应用文件缺失或不可执行：${SERVER_BIN}，请尝试重新安装应用。"
+    mkdir -p "${PKGVAR}" "${DATA_DIR}" || fail "无法创建数据目录 ${DATA_DIR}。"
+    [ -f "${CONFIG_FILE}" ] || printf '{}\n' >"${CONFIG_FILE}"
+    if command -v setsid >/dev/null 2>&1; then
+        setsid bash "${CMD_DIR}/main" __supervise >>"${LOG_FILE}" 2>&1 < /dev/null &
+    else
+        nohup bash "${CMD_DIR}/main" __supervise >>"${LOG_FILE}" 2>&1 < /dev/null &
+    fi
+    pid=$!
+    printf '%s\n' "${pid}" >"${PID_FILE}"
+    sleep 1
+    if alive "${pid}"; then
+        log_info "dwelld started (supervisor pid ${pid}, bind ${DWELL_BIND})."
+        return 0
+    fi
+    rm -f "${PID_FILE}"
+    fail "dwelld 启动失败，请查看日志 ${LOG_FILE}。"
+}
+
+do_stop() {
+    local pid child i
+    pid="$(cat "${PID_FILE}" 2>/dev/null || true)"
+    child="$(cat "${CHILD_PID_FILE}" 2>/dev/null || true)"
+    if ! alive "${pid}" && ! alive "${child}"; then
+        rm -f "${PID_FILE}" "${CHILD_PID_FILE}"
+        log_info "dwelld was not running."
+        return 0
+    fi
+    [ -n "${pid}" ] && kill -TERM "${pid}" 2>/dev/null || true
+    [ -n "${child}" ] && kill -TERM "${child}" 2>/dev/null || true
+    # the supervisor traps TERM and forwards it to the child
+    if [ -n "${pid}" ]; then kill -TERM -"${pid}" 2>/dev/null || true; fi
+    for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+        if ! alive "${pid}" && ! alive "${child}"; then break; fi
+        sleep 1
+    done
+    if alive "${pid}"; then kill -KILL -"${pid}" 2>/dev/null || true; kill -KILL "${pid}" 2>/dev/null || true; fi
+    if alive "${child}"; then kill -KILL "${child}" 2>/dev/null || true; fi
+    rm -f "${PID_FILE}" "${CHILD_PID_FILE}"
+    log_info "dwelld stopped."
+    return 0
+}
+
+case "${1:-start}" in
+    __supervise) supervise ;;
+    start) do_start ;;
+    stop) do_stop ;;
+    restart) do_stop; do_start ;;
+    status)
+        pid="$(cat "${PID_FILE}" 2>/dev/null || true)"
+        if alive "${pid}"; then echo "dwelld is running (pid ${pid})"; exit 0; fi
+        echo "dwelld is not running"; exit 1 ;;
+    *) echo "usage: $0 {start|stop|restart|status}" >&2; exit 2 ;;
+esac

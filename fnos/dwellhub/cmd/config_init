@@ -1,0 +1,6 @@
+#!/bin/bash
+# 栖居 Dwell-Hub - runs before the settings wizard is displayed.
+set -u
+. "$(dirname "$0")/_lib"
+log_info "Opening ${APPNAME} settings."
+exit 0

@@ -46,6 +46,8 @@
 - 首页、房间、设备列表、设备详情（灯光 / 空调 / 热水器 / 窗帘 / 插座 / 开关 / 传感器 / 摄像头）、智能（场景与自动化）、安防、能源、消息中心、我的、家庭管理、生态接入、账号绑定、添加设备、摄像头实时页。
 - 摄像头实时页：实时画面、云台、预置位、多通道切换、录像列表与回放、按住说话对讲、重新探测。
 - 能源页如实显示「用电计量尚未接入」，不展示示例数字；NVR 整机、多成员权限、录像按时间段检索尚未接入。
+- 首次配置引导：全新安装且没有设备、账号、摄像头时弹出三步引导（欢迎 → 家庭信息与自动更新开关 → 完成），已有数据的升级用户不受影响。
+- 系统更新页（我的 → 系统更新）：当前版本、检查更新、更新说明、下载进度、自动更新开关与完整更新记录。
 
 ---
 
@@ -108,6 +110,8 @@ cd hub && ./target/release/dwelld --config hub.json
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/health` · `/snapshot` · `/devices` · `/devices/{id}` | 健康检查、全量快照、设备列表、单台设备 |
+| GET / POST | `/setup`、`/setup/complete` | 首次配置引导状态；提交家庭名称、时区、自动更新开关 |
+| GET / POST / PUT | `/update`、`/update/check`、`/update/apply`、`/update/settings`、`/update/changelog` | 在线更新状态、手动检查、下载校验并安装、自动更新开关、内置更新记录 |
 | GET | `/adapters` | 各生态适配器连接状态 |
 | POST | `/devices/{id}/commands` | 下发能力命令，同步返回 `Ack` |
 | WS | `/ws` | 首帧 `snapshot`，随后推送 `RegistryEvent`，慢消费者收到 `resync` |
@@ -118,6 +122,13 @@ cd hub && ./target/release/dwelld --config hub.json
 | GET / WS | `/cameras/{id}/live?channel=…`、`/cameras/{id}/talk` | fMP4 实时预览、G.711 μ-law 语音对讲 |
 
 应用层校验失败返回 `422`，不存在返回 `404`，摄像头不支持的操作返回 `501`，连接/鉴权/协议失败返回 `502`。
+
+### 飞牛 OS 安装与版本发布
+
+- **应用包**：`scripts/build-fnos.sh` 构建 `dist/dwellhub_<版本>_x86.fpk`（`fnpack` 存在时用其打包，否则为同布局的 tar.gz 归档）。安装后由 `cmd/main` 守护 `dwelld`，数据位于应用数据目录（`TRIM_PKGVAR`），端口 8787；卸载默认保留数据。
+- **版本号**：`年份.月份.日.第几次修改`，如 `2027.01.01.1`。Cargo 写作 `2027.1.1+1`，`dwelld --version`、`/api/v1/health` 与页面展示统一为四位格式。
+- **发布**：先在 `CHANGELOG.md` 顶部写 `## [新版本号] - 日期` 说明，改 `hub/Cargo.toml` 的 workspace 版本，提交后执行 `GITHUB_TOKEN=… scripts/release.sh`。脚本会上传 `dwell-hub-<版本>-linux-x86_64.tar.gz`、`.sha256`、`.fpk`、`.sha256`，并把 CHANGELOG 小节作为 Release 说明。
+- **自动更新**：默认开启，启动 20 秒后首次检查、此后每 6 小时一次；发现新版本自动下载、校验 SHA-256、替换二进制与前端资源并重启（飞牛包内以退出码 75 通知守护进程拉起）。GitHub API 匿名限流时回退到 `releases/latest` 跳转与原始 `CHANGELOG.md`。
 
 ## 5. 目录结构
 
@@ -130,7 +141,14 @@ assets/js/
   views-core.js             首页、房间、设备列表、设备详情
   views-more.js             安防、能源、消息、我的、家庭、生态、账号绑定、添加设备
   cameras-live.js           摄像头实时页：MSE 预览、云台、预置位、录像回放、对讲
+  onboarding.js             首次配置引导 + 系统更新页（版本说明、检查/安装更新）
   app.js                    路由、渲染、事件委托、弹层/toast
+assets/css/onboarding.css   引导与更新页样式
+fnos/dwellhub/              飞牛 OS 原生应用包源：manifest、图标、cmd/* 生命周期、wizard/*、config/*
+scripts/
+  build-fnos.sh             构建 release 二进制 → .fpk 与独立更新包 + SHA-256（输出到 dist/）
+  release.sh                校验 CHANGELOG → 构建 → 打 tag → 创建 GitHub Release 并上传产物
+CHANGELOG.md                更新日志；每次发布新增 `## [版本号] - 日期` 一节，即 Release 说明
 hub/
   Cargo.toml                workspace（10 个 crate）
   crates/
@@ -157,7 +175,7 @@ tools/                      前端冒烟/交互回归/宽屏巡检/截图脚本�
 
 ```bash
 cd hub && source ./env.sh
-cargo test --workspace --offline          # 309 passed, 0 failed, 2 ignored
+cargo test --workspace --offline          # 311 passed, 0 failed, 2 ignored
 cargo clippy --workspace --all-targets -- -D warnings
 cargo build --release -p dwelld
 
@@ -184,6 +202,7 @@ node tools/wide.mjs       # 宽屏巡检
 - **只实现三生态**：不含涂鸦、水星私有云协议、ESP32 自研设备；不含推送；米家不支持蓝牙单点、红外、虚拟设备与多模网关路径；格力不做云 MQTT/红外；美的定时器等未做。
 - **自动化**：触发器只有定时与传感器属性比较，不支持安防模式变化、地理围栏、延时/多条件组合；进程关闭期间错过的规则不会补跑。
 - **前端**：多成员权限、邀请、添加设备虚拟配网等仍是原型交互；页面不提供离线演示模式。
+- **在线更新**：需要中枢能访问 github.com / api.github.com / raw.githubusercontent.com；只支持 x86_64 Linux 的 tar.gz 更新包，系统需有 `tar`。`.fpk` 在未安装官方 `fnpack` 的环境下以同布局 tar.gz 归档，上架飞牛应用中心前仍需用官方 `fnpack` 校验签名与权限。
 
 ## 8. 相关文档
 

@@ -1,0 +1,9 @@
+#!/bin/bash
+# 栖居 Dwell-Hub - runs before the package is removed.
+set -u
+. "$(dirname "$0")/_lib"
+log_info "Uninstalling ${APPNAME}."
+if [ -f "${CMD_DIR}/main" ]; then
+    bash "${CMD_DIR}/main" stop || log_info "Service was not running."
+fi
+exit 0

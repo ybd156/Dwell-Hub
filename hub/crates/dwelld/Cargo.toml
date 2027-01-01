@@ -29,6 +29,8 @@ dwell-account = { path = "../dwell-account" }
 dwell-camera = { path = "../dwell-camera" }
 hex = "0.4.3"
 uuid.workspace = true
+reqwest.workspace = true
+sha2 = "0.10"
 
 [dev-dependencies]
 dwell-account = { path = "../dwell-account", features = ["test-support"] }

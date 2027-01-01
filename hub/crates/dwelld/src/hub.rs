@@ -96,6 +96,10 @@ pub struct Hub {
     cameras: Option<Arc<CameraManager>>,
     /// 每台摄像头最近一次“移动侦测”消息的时间戳，用于节流（同一摄像头 10 秒内只记一条）。
     camera_motion_last: std::sync::Mutex<HashMap<String, i64>>,
+    /// 在线更新管理器；模拟模式为 `None`。
+    update: Option<Arc<crate::update::UpdateManager>>,
+    /// 数据目录（首次配置页展示用）。
+    data_dir: Option<std::path::PathBuf>,
 }
 
 impl Hub {
@@ -169,12 +173,26 @@ impl Hub {
             simulated: false,
             cameras: None,
             camera_motion_last: std::sync::Mutex::new(HashMap::new()),
+            update: None,
+            data_dir: None,
         }
     }
 
     /// 挂载摄像头子系统（`dwelld` 真实模式使用）。
     pub fn with_cameras(mut self, cameras: Arc<CameraManager>) -> Self {
         self.cameras = Some(cameras);
+        self
+    }
+
+    /// 挂载在线更新管理器（`dwelld` 真实模式使用）。
+    pub fn with_update(mut self, update: Arc<crate::update::UpdateManager>) -> Self {
+        self.update = Some(update);
+        self
+    }
+
+    /// 记录数据目录，供首次配置状态展示。
+    pub fn with_data_dir(mut self, dir: std::path::PathBuf) -> Self {
+        self.data_dir = Some(dir);
         self
     }
 
@@ -1541,6 +1559,140 @@ impl HubBackend for Hub {
 
     fn camera_subscribe_events(&self) -> Option<broadcast::Receiver<CameraEvent>> {
         self.cameras.as_ref().map(|c| c.subscribe_events())
+    }
+
+    async fn setup_status(&self) -> Result<dwell_api::SetupStatus, AppError> {
+        let completed = self
+            .store
+            .as_ref()
+            .and_then(|s| s.get_setting("setup.completed").ok().flatten())
+            .map(|v| v == "1")
+            .unwrap_or(false);
+        let auto_update = self
+            .update
+            .as_ref()
+            .map(|u| u.auto_update())
+            .unwrap_or(false);
+        let platform = std::env::var("DWELL_PLATFORM")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| {
+                if std::env::var("DWELL_SUPERVISED").ok().as_deref() == Some("1") {
+                    "fnos".to_string()
+                } else {
+                    "standalone".to_string()
+                }
+            });
+        let devices = self.registry.devices().len();
+        let accounts = self.account_bindings().await.map(|v| v.len()).unwrap_or(0);
+        let cameras = self.cameras().await.map(|v| v.len()).unwrap_or(0);
+        // 只有全新安装（未完成引导、且没有任何设备 / 账号 / 摄像头）才进入首次配置引导；
+        // 从旧版本升级上来、已经有数据的家庭不会再被打扰。
+        let fresh = devices == 0 && accounts == 0 && cameras == 0;
+        Ok(dwell_api::SetupStatus {
+            needs_setup: !completed && !self.simulated && fresh,
+            completed,
+            simulated: self.simulated,
+            version: dwell_api::current_version(),
+            home: self.registry.home(),
+            devices,
+            accounts,
+            cameras,
+            auto_update,
+            platform,
+            data_dir: self.data_dir.as_ref().map(|d| d.display().to_string()),
+        })
+    }
+
+    async fn complete_setup(
+        &self,
+        req: dwell_api::SetupCompleteRequest,
+    ) -> Result<dwell_api::SetupStatus, AppError> {
+        let Some(store) = &self.store else {
+            return Err(AppError::Unsupported(
+                "backend does not support setup wizard".into(),
+            ));
+        };
+        let mut home = self.registry.home();
+        if let Some(name) = req.home_name.as_deref() {
+            let name = name.trim();
+            if name.is_empty() || name.chars().count() > 32 {
+                return Err(AppError::Invalid("家庭名称需为 1–32 个字符".into()));
+            }
+            if name.chars().any(|c| c.is_control()) {
+                return Err(AppError::Invalid("家庭名称不能包含控制字符".into()));
+            }
+            home.name = name.to_string();
+        }
+        if let Some(tz) = req.timezone.as_deref() {
+            let tz = tz.trim();
+            if tz.is_empty()
+                || tz.len() > 64
+                || !tz
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '-' | '+'))
+            {
+                return Err(AppError::Invalid("时区格式无效（例如 Asia/Shanghai）".into()));
+            }
+            home.timezone = tz.to_string();
+        }
+        self.registry.set_home(home.clone());
+        let profile = serde_json::to_string(&home).map_err(|e| AppError::Persist(e.to_string()))?;
+        store
+            .set_setting("home.profile", &profile)
+            .map_err(|e| AppError::Persist(e.to_string()))?;
+        if let Some(enabled) = req.auto_update {
+            if let Some(update) = &self.update {
+                update.set_auto_update(enabled);
+            }
+            let cfg = serde_json::json!({ "auto_update": enabled }).to_string();
+            store
+                .set_setting("update.config", &cfg)
+                .map_err(|e| AppError::Persist(e.to_string()))?;
+        }
+        store
+            .set_setting("setup.completed", "1")
+            .map_err(|e| AppError::Persist(e.to_string()))?;
+        self.registry.publish_app_changed();
+        self.setup_status().await
+    }
+
+    async fn update_status(&self) -> Result<dwell_api::UpdateStatus, AppError> {
+        self.update
+            .as_ref()
+            .map(|u| u.status())
+            .ok_or_else(|| AppError::Unsupported("backend does not support updates".into()))
+    }
+
+    async fn check_update(&self) -> Result<dwell_api::UpdateStatus, AppError> {
+        let update = self
+            .update
+            .as_ref()
+            .ok_or_else(|| AppError::Unsupported("backend does not support updates".into()))?;
+        Ok(update.check().await)
+    }
+
+    async fn apply_update(&self) -> Result<dwell_api::UpdateStatus, AppError> {
+        let update = self
+            .update
+            .as_ref()
+            .ok_or_else(|| AppError::Unsupported("backend does not support updates".into()))?;
+        update.apply().await.map_err(AppError::Invalid)
+    }
+
+    async fn save_update_settings(&self, auto_update: bool) -> Result<dwell_api::UpdateStatus, AppError> {
+        let update = self
+            .update
+            .as_ref()
+            .ok_or_else(|| AppError::Unsupported("backend does not support updates".into()))?;
+        update.set_auto_update(auto_update);
+        if let Some(store) = &self.store {
+            let cfg = serde_json::json!({ "auto_update": auto_update }).to_string();
+            store
+                .set_setting("update.config", &cfg)
+                .map_err(|e| AppError::Persist(e.to_string()))?;
+        }
+        Ok(update.status())
     }
 
     async fn command(&self, cmd: DeviceCommand) -> Ack {
