@@ -1347,6 +1347,8 @@ impl HubBackend for Hub {
     async fn account_bindings(&self) -> Result<Vec<AccountBindingView>, AppError> {
         match self.store() {
             Some(store) => {
+                let xiaomi_connected = self.eco_health(Eco::Mijia).map(|h| h.connected).unwrap_or(false);
+                crate::account::reconcile_xiaomi_binding(store, xiaomi_connected);
                 let mut bindings = crate::account::list_bindings(store);
                 // 账号页展示的“已接入设备数”以本地注册表为准：适配器真正连上并拉到
                 // 设备后才会体现在这里，而不是只信绑定当时云端返回的总数。

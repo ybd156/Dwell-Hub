@@ -118,6 +118,14 @@ impl fmt::Debug for XiaomiCredentials {
     }
 }
 
+/// 云端模式下的设备种子：没有本地中枢时，用米家云返回的设备清单建立统一设备。
+#[derive(Debug, Clone)]
+pub struct XiaomiCloudDevice {
+    pub did: String,
+    pub name: String,
+    pub model: Option<String>,
+}
+
 /// 适配器配置。
 #[derive(Debug, Clone)]
 pub struct XiaomiConfig {
@@ -129,6 +137,8 @@ pub struct XiaomiConfig {
     pub cloud: Option<XiaomiCloudConfig>,
     /// did → (房间 id, 房间名)，来自小米 gethome 的 roomlist。
     pub rooms: HashMap<String, (String, String)>,
+    /// 未找到本地中枢时用于云端模式的设备清单；为空则仍要求本地中枢。
+    pub cloud_devices: Vec<XiaomiCloudDevice>,
 }
 
 impl XiaomiConfig {
@@ -141,6 +151,7 @@ impl XiaomiConfig {
             request_timeout: Duration::from_secs(10),
             cloud: None,
             rooms: HashMap::new(),
+            cloud_devices: Vec::new(),
         }
     }
 
@@ -172,11 +183,13 @@ struct Shared {
     home_id: String,
     request_timeout: Duration,
     cloud: Option<CloudClient>,
+    cloud_only: bool,
+    cloud_devices: Vec<XiaomiCloudDevice>,
     rooms: HashMap<String, (String, String)>,
     hub_ip: Ipv4Addr,
     hub_port: u16,
     gateway_id: Option<String>,
-    factory: Arc<dyn ConnectionFactory>,
+    factory: Option<Arc<dyn ConnectionFactory>>,
     reply_topic: String,
     ids: Mutex<RequestIdGen>,
     pending: Mutex<HashMap<u32, oneshot::Sender<Result<Value, AdapterError>>>>,
@@ -328,23 +341,47 @@ impl XiaomiAdapter {
         if creds.virtual_did.trim().is_empty() {
             return Err(AdapterError::Auth("virtual_did is empty".to_string()));
         }
-        let (ip, port, gateway_id) = resolve_hub(&creds).await?;
-        let factory = MtlsFactory::new(
-            &ip.to_string(),
-            port,
-            &creds.virtual_did,
-            &creds.ca_pem,
-            &creds.client_cert_pem,
-            &creds.client_key_pem,
-        )
-        .map_err(AdapterError::from)?;
-        Ok(Self::with_factory(
-            cfg,
-            ip,
-            port,
-            gateway_id,
-            Arc::new(factory),
-        ))
+        match resolve_hub(&creds).await {
+            Ok((ip, port, gateway_id)) => {
+                // 网关可能由 mDNS/缓存发现但当前网络不可达：快速探测一下，不可达且有云端设备时退回云端模式。
+                let reachable = tokio::time::timeout(
+                    Duration::from_millis(1500),
+                    tokio::net::TcpStream::connect((ip, port)),
+                )
+                .await
+                .map(|r| r.is_ok())
+                .unwrap_or(false);
+                if !reachable && cfg.cloud.is_some() && !cfg.cloud_devices.is_empty() {
+                    tracing::info!(%ip, port, devices = cfg.cloud_devices.len(), "小米中枢网关不可达，改用米家云端模式");
+                    return Ok(Self::with_factory(cfg, Ipv4Addr::UNSPECIFIED, 0, None, None));
+                }
+                let factory = MtlsFactory::new(
+                    &ip.to_string(),
+                    port,
+                    &creds.virtual_did,
+                    &creds.ca_pem,
+                    &creds.client_cert_pem,
+                    &creds.client_key_pem,
+                )
+                .map_err(AdapterError::from)?;
+                Ok(Self::with_factory(
+                    cfg,
+                    ip,
+                    port,
+                    gateway_id,
+                    Some(Arc::new(factory)),
+                ))
+            }
+            Err(e) => {
+                // 没找到本地中枢时不强求：只要配置了米家云兜底，就以纯云端模式运行。
+                if cfg.cloud.is_some() && !cfg.cloud_devices.is_empty() {
+                    tracing::info!(error = %e, devices = cfg.cloud_devices.len(), "未发现小米中枢网关，改用米家云端模式");
+                    Ok(Self::with_factory(cfg, Ipv4Addr::UNSPECIFIED, 0, None, None))
+                } else {
+                    Err(e)
+                }
+            }
+        }
     }
 
     fn with_factory(
@@ -352,7 +389,7 @@ impl XiaomiAdapter {
         hub_ip: Ipv4Addr,
         hub_port: u16,
         gateway_id: Option<String>,
-        factory: Arc<dyn ConnectionFactory>,
+        factory: Option<Arc<dyn ConnectionFactory>>,
     ) -> Self {
         let reply_topic = format!("{}/reply", cfg.credentials.virtual_did);
         let mut health = AdapterHealth::new(Eco::Mijia, false);
@@ -373,12 +410,15 @@ impl XiaomiAdapter {
             },
             None => None,
         };
+        let cloud_only = factory.is_none();
         let shared = Shared {
             creds: cfg.credentials,
             profiles: cfg.profiles,
             home_id: cfg.home_id,
             request_timeout,
             cloud,
+            cloud_only,
+            cloud_devices: cfg.cloud_devices,
             rooms: cfg.rooms,
             hub_ip,
             hub_port,
@@ -664,6 +704,13 @@ impl Shared {
         events: mpsc::Sender<AdapterEvent>,
         shutdown: CancellationToken,
     ) -> Result<(), AdapterError> {
+        if self.cloud_only {
+            return self.clone().run_cloud_only(events, shutdown).await;
+        }
+        let factory = self
+            .factory
+            .as_ref()
+            .ok_or_else(|| AdapterError::NotConnected("xiaomi hub connection factory missing".to_string()))?;
         let mut backoff = Backoff::new();
         loop {
             if shutdown.is_cancelled() || events.is_closed() {
@@ -675,7 +722,7 @@ impl Shared {
                 biased;
                 _ = shutdown.cancelled() => break,
                 _ = events.closed() => break,
-                result = self.factory.connect() => result,
+                result = factory.connect() => result,
             };
             let conn = match conn {
                 Ok(c) => c,
@@ -769,6 +816,100 @@ impl Shared {
             }
         }
         self.set_link(None);
+        Ok(())
+    }
+
+    /// 纯云端模式：不连接本地中枢，用云端的设备清单与属性接口维持设备状态。
+    async fn run_cloud_only(
+        self: Arc<Self>,
+        events: mpsc::Sender<AdapterEvent>,
+        shutdown: CancellationToken,
+    ) -> Result<(), AdapterError> {
+        if self.cloud.is_none() {
+            return Err(AdapterError::Auth("小米云端模式缺少访问令牌".to_string()));
+        }
+        let ts = now_ms();
+        let mut upserts = Vec::new();
+        {
+            let mut devices = lock(&self.devices);
+            for seed in &self.cloud_devices {
+                if seed.did.is_empty() || seed.did == "xiaomi:hub" {
+                    continue;
+                }
+                let model = seed.model.clone();
+                let profile = model.as_deref().and_then(|m| self.profile_for(m));
+                let device_type = profile.and_then(|p| p.device_type).unwrap_or(DeviceType::Sensor);
+                let capabilities = profile.map(|p| p.capabilities()).unwrap_or_default();
+                let subtype = profile.and_then(|p| p.subtype.clone());
+                let mut device = Device::new(
+                    device_id_for(&seed.did),
+                    seed.name.clone(),
+                    device_type,
+                    Eco::Mijia,
+                    "miot-cloud",
+                );
+                device.home_id = self.home_id.clone();
+                if let Some((rid, rname)) = self.rooms.get(&seed.did) {
+                    device.room_id = Some(rid.clone());
+                    device.room_name = Some(rname.clone());
+                }
+                device.model = model;
+                device.online = true;
+                device.capabilities = capabilities;
+                device.subtype = subtype;
+                device.updated_at = ts;
+                devices.insert(
+                    seed.did.clone(),
+                    CachedDevice {
+                        device: device.clone(),
+                        spec_v2_access: false,
+                        push_available: false,
+                    },
+                );
+                upserts.push(device);
+            }
+        }
+        for device in upserts {
+            let _ = events.send(AdapterEvent::DeviceUpsert { device }).await;
+        }
+        self.set_health(true, Some("云端模式（未连接家庭中枢网关）".to_string()));
+        let targets: Vec<(String, Vec<(u32, u32, String, ValueTransform)>)> = {
+            let devices = lock(&self.devices);
+            devices
+                .iter()
+                .filter_map(|(did, c)| {
+                    let model = c.device.model.as_deref()?;
+                    let profile = self.profile_for(model)?;
+                    if profile.bindings.is_empty() {
+                        return None;
+                    }
+                    Some((
+                        did.clone(),
+                        profile.bindings.iter().map(|b| (b.siid, b.piid, b.property.clone(), b.transform.clone())).collect(),
+                    ))
+                })
+                .collect()
+        };
+        let reader = self.clone();
+        let read_events = events.clone();
+        let read_cancel = shutdown.child_token();
+        let read_handle = tokio::spawn(async move {
+            reader.initial_reads(targets, read_events, read_cancel).await;
+        });
+        let poll_self = self.clone();
+        let poll_events = events.clone();
+        let poll_cancel = shutdown.child_token();
+        let poll_handle = tokio::spawn(async move {
+            poll_self.cloud_poll_loop(poll_events, poll_cancel).await;
+        });
+        tokio::select! {
+            biased;
+            _ = shutdown.cancelled() => {}
+            _ = events.closed() => {}
+        }
+        read_handle.abort();
+        poll_handle.abort();
+        self.set_health(false, Some("stopped".to_string()));
         Ok(())
     }
 
@@ -1380,7 +1521,7 @@ impl Shared {
                 cmd.device_id
             )));
         };
-        if self.current_link().is_none() {
+        if !self.cloud_only && self.current_link().is_none() {
             return Err(AdapterError::NotConnected(
                 "not connected to the hub".to_string(),
             ));
@@ -1418,7 +1559,7 @@ impl Shared {
                 cmd.device_id
             )));
         }
-        if !cached.spec_v2_access {
+        if self.cloud_only || !cached.spec_v2_access {
             let cloud = self.cloud.as_ref().ok_or_else(|| {
                 AdapterError::Unsupported(format!(
                     "device {} has specV2Access=false and cloud fallback is not configured",

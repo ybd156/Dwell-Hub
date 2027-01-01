@@ -775,46 +775,62 @@ impl UpdateManager {
     async fn update_fnos_manifest(&self, display: &str) {
         let Some(fnos_version) = fnos_manifest_version(display) else { return };
         let mut candidates: Vec<PathBuf> = Vec::new();
+        let mut push_unique = |p: PathBuf| {
+            if !p.as_os_str().is_empty() && !candidates.contains(&p) {
+                candidates.push(p);
+            }
+        };
         if let Ok(p) = std::env::var("DWELL_FNOS_MANIFEST") {
             if !p.trim().is_empty() {
-                candidates.push(PathBuf::from(p));
+                push_unique(PathBuf::from(p));
             }
         }
         if let Ok(dest) = std::env::var("TRIM_APPDEST") {
             let dest = PathBuf::from(dest);
             if let Some(app_root) = dest.parent() {
-                candidates.push(app_root.join("manifest"));
+                push_unique(app_root.join("manifest"));
+                push_unique(app_root.join("app").join("manifest"));
+                push_unique(app_root.join("target").join("manifest"));
             }
-            candidates.push(dest.join("manifest"));
+            push_unique(dest.join("manifest"));
         }
-        candidates.push(PathBuf::from("/var/apps/dwellhub/manifest"));
+        push_unique(PathBuf::from("/var/apps/dwellhub/manifest"));
+        push_unique(PathBuf::from("/var/apps/dwellhub/target/manifest"));
+        let desc = "家庭局域网内的智能家居中枢：接入小米米家、格力、美的设备与 ONVIF / RTSP / GB28181 摄像头，提供场景自动化、安防消息和在线更新。";
+        let mut updated = 0usize;
         for path in candidates {
             let Ok(text) = tokio::fs::read_to_string(&path).await else { continue };
+            let mut out = String::with_capacity(text.len() + 64);
             let mut changed = false;
-            let mut out = String::with_capacity(text.len() + 8);
             for line in text.lines() {
                 let trimmed = line.trim_start();
-                if !changed && trimmed.starts_with("version") {
-                    if let Some(eq) = line.find('=') {
-                        out.push_str(&line[..=eq]);
-                        out.push(' ');
-                        out.push_str(&fnos_version);
-                        out.push('\n');
-                        changed = true;
-                        continue;
-                    }
+                if trimmed.starts_with("version") && trimmed.contains('=') {
+                    out.push_str(&format!("version = {fnos_version}\n"));
+                    changed = true;
+                } else if trimmed.starts_with("desc") && trimmed.contains('=') {
+                    out.push_str(&format!("desc = {desc}\n"));
+                    changed = true;
+                } else if trimmed.starts_with("changelog") && trimmed.contains('=') {
+                    out.push_str(&format!("changelog = {fnos_version} 在线更新\n"));
+                    changed = true;
+                } else {
+                    out.push_str(line);
+                    out.push('\n');
                 }
-                out.push_str(line);
-                out.push('\n');
             }
             if !changed {
                 continue;
             }
             match tokio::fs::write(&path, out).await {
-                Ok(()) => info!(path = %path.display(), version = %fnos_version, "已同步 fnOS 应用版本号"),
-                Err(e) => warn!(path = %path.display(), error = %e, "同步 fnOS 应用版本号失败"),
+                Ok(()) => {
+                    updated += 1;
+                    info!(path = %path.display(), version = %fnos_version, "已同步 fnOS 应用元数据");
+                }
+                Err(e) => warn!(path = %path.display(), error = %e, "同步 fnOS 应用元数据失败（可能无写权限）"),
             }
-            return;
+        }
+        if updated == 0 {
+            warn!("未能更新任何 fnOS 应用 manifest：应用中心里的版本与介绍可能仍显示旧值");
         }
     }
 
@@ -935,6 +951,9 @@ async fn replace_dir(new_dir: &Path, target: &Path, work: &Path) -> Result<(), S
 /// 仅当用户开启自动更新时下载安装。
 pub fn spawn_auto_update(manager: Arc<UpdateManager>, shutdown: tokio_util::sync::CancellationToken) {
     tokio::spawn(async move {
+        // 启动时先同步一次已安装应用的 manifest（版本、介绍、更新说明），
+        // 这样即使替换文件的旧进程还没写入新介绍，新版本起来后应用中心元数据也会被校正。
+        manager.update_fnos_manifest(&dwell_api::current_version()).await;
         let mut first = true;
         loop {
             let delay = if first { Duration::from_secs(20) } else { Duration::from_secs(6 * 3600) };

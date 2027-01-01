@@ -20,7 +20,7 @@ pub mod mock;
 pub mod profile;
 pub mod transport;
 
-pub use adapter::{XiaomiAdapter, XiaomiConfig, XiaomiCredentials};
+pub use adapter::{XiaomiAdapter, XiaomiCloudDevice, XiaomiConfig, XiaomiCredentials};
 pub use cloud::{CloudToken, XiaomiCloudConfig};
 pub use discovery::{discover_hubs, parse_profile, DiscoveredHub, HubProfile};
 pub use error::MipsError;

@@ -59,6 +59,9 @@
     loadedMode: '',
     updateBusy: '',
     updatePoll: null,
+    applyFrom: '',
+    applySawStage: false,
+    applyOfflineSince: 0,
     toast: null,
     repaint: null,
     key: ''
@@ -224,17 +227,28 @@
   function doApply() {
     if (ob.updateBusy) return;
     ob.updateBusy = 'apply';
+    ob.applyFrom = (ob.update && ob.update.current_version) || (QJ.live && QJ.live.version) || '';
+    ob.applySawStage = false;
+    ob.applyOfflineSince = 0;
     if (ob.repaint) ob.repaint();
     if (ob.toast) ob.toast('开始下载并校验更新包…');
     startUpdatePoll();
     api('POST', '/api/v1/update/apply', {}, 620000).then(function (r) {
-      stopUpdatePoll();
-      ob.updateBusy = '';
+      if (ob.updateBusy !== 'apply') return;
       if (r.ok && r.body) {
         ob.update = r.body;
-        if (ob.toast) ob.toast('更新已安装，家庭中枢即将重启');
-      } else if (ob.toast) ob.toast('更新失败：' + msgOf(r), true);
-      if (ob.repaint) ob.repaint();
+        if (r.body.stage) ob.applySawStage = true;
+        // 安装/重启由轮询确认；只有明确的失败（无阶段、无重启标记、有错误）才结束。
+        if (!r.body.stage && !r.body.restart_required && r.body.last_error) {
+          finishApplyFail(r.body.last_error);
+          return;
+        }
+        if (ob.repaint) ob.repaint();
+        return;
+      }
+      // 状态码 0：重启瞬间连接被断开，继续由轮询等待新进程上线。
+      if (r.status === 0) return;
+      finishApplyFail(msgOf(r));
     });
   }
 
@@ -242,13 +256,49 @@
     if (ob.updatePoll) { clearInterval(ob.updatePoll); ob.updatePoll = null; }
   }
 
-  // 安装期间每秒拉一次进度：下载字节数、当前阶段（下载/校验/解包/安装/重启）。
+  function finishApplyFail(msg) {
+    stopUpdatePoll();
+    ob.updateBusy = '';
+    ob.applyFrom = '';
+    if (ob.toast) ob.toast('更新失败：' + msg, true);
+    if (ob.repaint) ob.repaint();
+  }
+
+  function finishApplyOk(u) {
+    stopUpdatePoll();
+    ob.updateBusy = '';
+    ob.applyFrom = '';
+    ob.update = u;
+    if (QJ.live) QJ.live.version = u.current_version || QJ.live.version;
+    if (QJ.live && QJ.live.refresh) QJ.live.refresh();
+    if (QJ.live && QJ.live.refreshApp) QJ.live.refreshApp();
+    ob.changelog = null;
+    loadUpdate();
+    if (ob.toast) ob.toast('已更新到 v' + (u.current_version || ''));
+    if (ob.repaint) ob.repaint();
+  }
+
+  // 安装期间每 700ms 拉一次进度；重启断开时保持轮询，直到新版本上线或明确失败。
   function startUpdatePoll() {
     if (ob.updatePoll) return;
     ob.updatePoll = setInterval(function () {
       api('GET', '/api/v1/update', undefined, 5000).then(function (r) {
-        if (!r.ok || !r.body) return;
-        ob.update = r.body;
+        if (ob.updateBusy !== 'apply') {
+          if (r.ok && r.body) { ob.update = r.body; if (ob.repaint) ob.repaint(); }
+          return;
+        }
+        if (!r.ok || !r.body) {
+          if (!ob.applyOfflineSince) ob.applyOfflineSince = Date.now();
+          else if (Date.now() - ob.applyOfflineSince > 150000) finishApplyFail('重启后长时间无法连接家庭中枢，请刷新页面确认版本');
+          return;
+        }
+        ob.applyOfflineSince = 0;
+        var u = r.body;
+        ob.update = u;
+        if (u.stage) ob.applySawStage = true;
+        var changed = ob.applyFrom && u.current_version && u.current_version !== ob.applyFrom;
+        if (changed && !u.stage) { finishApplyOk(u); return; }
+        if (!u.stage && u.last_error && ob.applySawStage) { finishApplyFail(u.last_error); return; }
         if (ob.repaint) ob.repaint();
       });
     }, 700);
@@ -378,7 +428,7 @@
     var srcNote = curSourceObj ? curSourceObj.note : '自动尝试可用线路，失败时切换下一条';
     if (curSource === 'auto' && u.active_source) srcNote = '自动模式会依次尝试内置镜像与官方线路；上次实际使用：' + u.active_source + '。';
     var html = head
-      + '<div class="ob-upd-hero"><div class="ob-upd-ver"><span>当前版本</span><b>v' + esc(cur) + '</b><small>版本号规则：年份.月份.日.第几次修改</small></div>'
+      + '<div class="ob-upd-hero"><div class="ob-upd-ver"><span>当前版本</span><b>v' + esc(cur) + '</b></div>'
       + '<div class="ob-upd-state ' + stateCls + '">' + (stateCls === 'busy' ? '<i class="ob-spin"></i>' : '') + '<span>' + esc(stateText) + '</span></div>'
       + '<div class="ob-upd-meta"><span>上次检查 ' + fmtTime(u.checked_at_ms) + '</span><span>' + routeMeta + '</span></div>'
       + (applying ? (u.total_bytes && u.stage !== 'restarting' && u.stage !== 'verifying' && u.stage !== 'extracting' && u.stage !== 'installing'

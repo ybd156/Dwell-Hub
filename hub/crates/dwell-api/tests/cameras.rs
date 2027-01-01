@@ -582,21 +582,25 @@ async fn talk_socket_forwards_mulaw_frames_to_backend() {
     ws.send(Message::Text("ping".into())).await.expect("send ping");
     let mut saw_pong = false;
     let mut saw_active = false;
-    for _ in 0..8 {
+    let mut max_frames = 0u64;
+    // 服务端每 250ms 推送一次 active 状态；连接建立后的第一次 tick 可能早于音频帧处理（frames=0），
+    // 所以这里持续读到既收到 pong、又看到 frames 追平到 2 为止，而不是对第一条 active 帧断言。
+    for _ in 0..16 {
         let msg = tokio::time::timeout(std::time::Duration::from_secs(2), ws.next()).await.expect("frame").expect("stream open").expect("ok frame");
         if let Message::Text(t) = msg {
             if t.as_str() == "pong" { saw_pong = true; }
             else if let Ok(v) = serde_json::from_str::<serde_json::Value>(t.as_str()) {
                 if v["type"] == "talk" && v["state"] == "active" {
                     saw_active = true;
-                    assert!(v["frames"].as_u64().unwrap() >= 2);
+                    max_frames = max_frames.max(v["frames"].as_u64().unwrap_or(0));
                 }
             }
         }
-        if saw_pong && saw_active { break; }
+        if saw_pong && max_frames >= 2 { break; }
     }
     assert!(saw_pong, "应回复 pong");
     assert!(saw_active, "应推送对讲状态帧");
+    assert!(max_frames >= 2, "状态帧应报告已转发的音频帧数，实际 {max_frames}");
 
     ws.close(None).await.expect("close");
     // 连接关闭 → 会话释放 → 接收端关闭

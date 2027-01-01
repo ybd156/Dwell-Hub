@@ -1157,15 +1157,48 @@ fn build_xiaomi_config(
             ));
         }
     }
-    // 房间归属来自最近一次云端刷新（保存在绑定里）。
+    // 房间归属与设备清单来自最近一次云端刷新（保存在绑定里）。
     if let Some(binding) = load_binding(store, "xiaomi")? {
         for d in binding.devices {
-            if let (Some(rid), Some(rname)) = (d.room_id, d.room_name) {
-                cfg.rooms.insert(d.device_id, (rid, rname));
+            if let (Some(rid), Some(rname)) = (d.room_id.clone(), d.room_name.clone()) {
+                cfg.rooms.insert(d.device_id.clone(), (rid, rname));
             }
+            let model = d.model.clone().or_else(|| {
+                if d.kind.is_empty() || d.kind == "miot" { None } else { Some(d.kind.clone()) }
+            });
+            // 中枢网关自身与多路开关的云端子设备不单独建统一设备：
+            // 网关不是家电；子通道由主设备 profile 的 power2/power3 能力表达。
+            if model.as_deref() == Some("xiaomi.gateway.hub1") || d.device_id.contains(".s") {
+                continue;
+            }
+            cfg.cloud_devices.push(dwell_xiaomi::XiaomiCloudDevice {
+                did: d.device_id,
+                name: d.name,
+                model,
+            });
         }
     }
     Ok(cfg)
+}
+
+/// 启动后适配器已连上（本地或云端模式）时，把仍停留在 needs_setup 的小米绑定修正为 active。
+pub(crate) fn reconcile_xiaomi_binding(store: &Store, connected: bool) {
+    if !connected {
+        return;
+    }
+    let Ok(Some(mut b)) = load_binding(store, "xiaomi") else { return };
+    let dirty = b.status != "active" || b.note.is_some() || b.devices.iter().any(|d| !d.connected);
+    if !dirty {
+        return;
+    }
+    b.status = "active".into();
+    b.note = None;
+    for d in b.devices.iter_mut() {
+        d.connected = true;
+    }
+    if let Err(e) = save_binding(store, &b) {
+        warn!(error = %e, "更新小米绑定状态失败");
+    }
 }
 
 /// 用米家云刷新已绑定设备的房间归属；失败只记告警，不影响中枢连接。
@@ -2350,16 +2383,15 @@ mod tests {
             .set_setting(XIAOMI_FLOW_KEY, &serde_json::to_string(&stale).unwrap())
             .unwrap();
 
-        // 粘贴完整回调 URL；显式给出不可达的本机中枢 IP → 凭证落盘、返回待补全中枢 IP。
+        // 粘贴完整回调 URL；给出的中枢 IP 不可达 → 凭证落盘，并自动退回米家云端模式（不再要求补全中枢 IP）。
         let callback = format!("http://127.0.0.1:8787/api/v1/accounts/xiaomi/oauth/callback?code=mock-code&state={}", start.state);
         let res = hub.complete_account_oauth("xiaomi", OAuthCompleteRequest {
             flow_id: Some(start.flow_id.clone()), code: Some(callback), state: None, home_id: None, hub_ip: Some("127.0.0.1".into()),
         }).await.expect("complete");
         assert_eq!(res.binding.ecosystem, "xiaomi");
         assert_eq!(res.binding.devices, 2);
-        assert_eq!(res.binding.status, "needs_setup");
-        assert_eq!(res.pending_devices.len(), 1);
-        assert_eq!(res.pending_devices[0].device_id, "xiaomi:hub");
+        assert_eq!(res.binding.status, "active");
+        assert!(res.pending_devices.is_empty());
         assert!(res.binding.auto_renew && res.binding.renewable);
         assert!(res.binding.expires_at.unwrap_or(0) > now_ms());
         assert_eq!(required_secret(&store, XIAOMI_ACCESS_TOKEN).unwrap(), "access-1");
@@ -2367,7 +2399,10 @@ mod tests {
         assert!(required_secret(&store, XIAOMI_CLIENT_CERT).unwrap().contains("BEGIN CERTIFICATE"));
         assert!(required_secret(&store, XIAOMI_CLIENT_KEY).unwrap().contains("PRIVATE KEY"));
         assert!(store.get_setting(XIAOMI_FLOW_KEY).unwrap().is_none(), "授权流程完成后应清理");
-        assert!(!hub.has_eco(Eco::Mijia));
+        assert!(hub.has_eco(Eco::Mijia), "中枢不可达时应自动以云端模式接入");
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        let health = hub.eco_health(Eco::Mijia).expect("小米适配器已注册");
+        assert!(health.connected, "云端模式适配器应已连接: {:?}", health.detail);
 
         // 同一授权码不能二次使用（流程已清理）。
         let replay = hub.complete_account_oauth("xiaomi", OAuthCompleteRequest {
