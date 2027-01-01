@@ -951,8 +951,11 @@ impl UpdateManager {
 }
 
 /// 调用飞牛官方 `appcenter-cli install-fpk <路径>` 安装或升级应用包。
-/// 命令由设备上的应用中心提供，安装后应用中心记录的版本、程序、前端资源与 manifest 会一起更新。
+/// 注意：不能用 `Command::output()`。应用中心命令可能派生后台子进程并继承标准输出/错误管道，
+/// `output()` 会一直等到管道 EOF，表现为界面永远停在“正在交给飞牛应用中心安装新版本”。
+/// 这里把输出重定向到日志文件，只等待直接子进程退出，并给命令本身设置超时。
 async fn install_fnos_fpk(pkg: &Path) -> Result<String, String> {
+    use std::process::Stdio;
     let cli = std::env::var("DWELL_APPCENTER_CLI")
         .ok()
         .map(|s| s.trim().to_string())
@@ -964,43 +967,58 @@ async fn install_fnos_fpk(pkg: &Path) -> Result<String, String> {
                 .map(String::from)
         })
         .unwrap_or_else(|| "appcenter-cli".to_string());
+    let log_path = pkg.parent().unwrap_or_else(|| Path::new(".")).join("fnos-install.log");
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&log_path)
+        .map_err(|e| format!("无法创建安装日志 {}：{e}", log_path.display()))?;
+    let log_err = log.try_clone().map_err(|e| format!("无法复制安装日志句柄：{e}"))?;
     let pkg_path = pkg.to_path_buf();
     let cli_for_log = cli.clone();
-    let result = tokio::task::spawn_blocking(move || {
-        std::process::Command::new(&cli)
-            .arg("install-fpk")
-            .arg(&pkg_path)
-            .output()
-    })
-    .await;
-    match result {
-        Ok(Ok(out)) if out.status.success() => {
-            let text = format!(
-                "{}{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            );
-            let text = text.trim();
-            let short: String = text.chars().take(300).collect();
-            if !short.is_empty() {
-                info!(cli = %cli_for_log, output = %short, "appcenter-cli 输出");
-            }
-            Ok(short)
+    let mut cmd = std::process::Command::new(&cli);
+    cmd.arg("install-fpk")
+        .arg(&pkg_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log))
+        .stderr(Stdio::from(log_err));
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("无法执行 {cli_for_log}：{e}"))?;
+    let pid = child.id();
+    let wait = tokio::task::spawn_blocking(move || child.wait());
+    let status = match tokio::time::timeout(Duration::from_secs(90), wait).await {
+        Ok(Ok(Ok(status))) => status,
+        Ok(Ok(Err(e))) => return Err(format!("等待 {cli_for_log} 退出失败：{e}")),
+        Ok(Err(e)) => return Err(format!("安装任务异常：{e}")),
+        Err(_) => {
+            let _ = std::process::Command::new("kill")
+                .arg("-9")
+                .arg(pid.to_string())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            return Err(format!(
+                "{cli_for_log} install-fpk 运行超过 90 秒仍未退出；安装日志见 {}",
+                log_path.display()
+            ));
         }
-        Ok(Ok(out)) => {
-            let text = format!(
-                "{}{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            );
-            Err(format!(
-                "appcenter-cli 退出码 {}：{}",
-                out.status.code().map(|c| c.to_string()).unwrap_or_else(|| "未知".into()),
-                text.trim().chars().take(400).collect::<String>()
-            ))
+    };
+    let text = std::fs::read_to_string(&log_path).unwrap_or_default();
+    let tail: String = text.chars().rev().take(400).collect::<Vec<_>>().into_iter().rev().collect();
+    let short = tail.trim();
+    if status.success() {
+        if !short.is_empty() {
+            info!(cli = %cli_for_log, output = %short, "appcenter-cli 输出");
         }
-        Ok(Err(e)) => Err(format!("无法执行 {cli_for_log}：{e}")),
-        Err(e) => Err(format!("安装任务异常：{e}")),
+        Ok(short.to_string())
+    } else {
+        Err(format!(
+            "appcenter-cli 退出码 {}：{}",
+            status.code().map(|c| c.to_string()).unwrap_or_else(|| "未知".into()),
+            if short.is_empty() { "（无输出）" } else { short }
+        ))
     }
 }
 
