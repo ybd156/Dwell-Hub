@@ -452,13 +452,27 @@
         + '<div class="card ob-notes">' + mdToHtml(u.notes) + '</div>';
     }
     var cl = ob.changelog && ob.changelog.changelog;
-    html += '<div class="sec-head" style="margin-top:18px"><h2 class="sec-title" style="font-size:15px">更新记录</h2><span class="sec-note">每次更新附版本说明</span></div>';
     if (cl) {
       var firstM = cl.match(/^## \[\d/m);
       if (firstM) cl = cl.slice(cl.indexOf(firstM[0]));
-      html += '<div class="card ob-notes ob-changelog">' + mdToHtml(cl) + '</div>';
+      // 上面已经单独展示了待更新版本的说明时，更新记录里不再重复同一段，只列更早的版本。
+      if (u.available && u.notes && u.latest_version) {
+        var latestHead = '## [' + u.latest_version + ']';
+        if (cl.indexOf(latestHead) === 0) {
+          var afterHead = cl.slice(latestHead.length);
+          var nlPos = afterHead.indexOf('\n');
+          afterHead = nlPos >= 0 ? afterHead.slice(nlPos + 1) : '';
+          var nextHead = afterHead.search(/\n## \[/);
+          cl = nextHead >= 0 ? afterHead.slice(nextHead + 1).trim() : '';
+        }
+      }
     }
-    else html += '<div class="info-card"><div class="info-row"><span>更新记录</span><b>正在读取…</b></div></div>';
+    if (cl) {
+      html += '<div class="sec-head" style="margin-top:18px"><h2 class="sec-title" style="font-size:15px">' + (u.available && u.notes ? '历史更新记录' : '更新记录') + '</h2><span class="sec-note">' + (u.available && u.notes ? '更早的版本' : '每次更新附版本说明') + '</span></div>'
+        + '<div class="card ob-notes ob-changelog">' + mdToHtml(cl) + '</div>';
+    } else if (!ob.changelog) {
+      html += '<div class="sec-head" style="margin-top:18px"><h2 class="sec-title" style="font-size:15px">更新记录</h2></div><div class="info-card"><div class="info-row"><span>更新记录</span><b>正在读取…</b></div></div>';
+    }
     html += '<p class="ob-foot-note">' + esc('更新包来自 GitHub Releases，通过内置线路获取；安装前会校验 SHA-256，校验不通过不会替换任何文件。飞牛 OS 上由应用中心守护进程负责重启，独立运行时 dwelld 会自行拉起新进程。') + '</p>';
     return html;
   };

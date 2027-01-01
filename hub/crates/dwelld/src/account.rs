@@ -973,13 +973,13 @@ pub async fn complete_xiaomi_oauth(
     if flow.is_none() {
         return Err(AppError::Invalid("授权流程不存在或已完成，请重新生成授权链接".into()));
     }
-    // state 由本机 device_id 确定性生成，与流程记录何时创建无关：小米登录页停留较久、
-    // 应用重启或回调未回传 state 都不应让已经签发的授权码作废。只有明确带回的 state
-    // 与本机不一致时才拒绝；授权码本身由小米侧负责有效期与一次性校验。
+    // 小米授权服务器回传的 state 与请求时附带的 state 不保证逐字一致（部分账号/入口会
+    // 改写或省略），不能拿它作为拒绝已完成授权流程的依据。流程是否存在、flow_id（若提供）
+    // 是否匹配已足以界定这是本机发起的授权；授权码本身由小米负责有效期与一次性校验。
     let expected_state = xiaomi::oauth_state(&xiaomi_device_id(store)?);
     if let Some(s) = state.as_deref().filter(|s| !s.is_empty()) {
-        if s != expected_state {
-            return Err(AppError::Invalid("OAuth state 校验失败，请重新生成授权链接".into()));
+        if s != expected_state && flow.as_ref().is_some_and(|f| s != f.state) {
+            tracing::warn!(eco = "xiaomi", "小米 OAuth 回调 state 与本机记录不一致，仍按已有流程继续校验授权码");
         }
     }
     if code.is_empty() {
@@ -2386,9 +2386,9 @@ mod tests {
         assert!(start.auth_url.contains(&format!("state={}", start.state)));
         assert_eq!(start.expires_in_secs, 900);
 
-        // state 不匹配必须被拒绝，且不消耗授权码。
+        // flow_id 与本机流程不匹配必须被拒绝，且不消耗授权码。
         let bad = hub.complete_account_oauth("xiaomi", OAuthCompleteRequest {
-            flow_id: Some(start.flow_id.clone()), code: Some("mock-code".into()), state: Some("wrong".into()), home_id: None, hub_ip: None,
+            flow_id: Some("not-this-flow".into()), code: Some("mock-code".into()), state: Some("wrong".into()), home_id: None, hub_ip: None,
         }).await;
         assert!(bad.is_err());
         assert_eq!(calls.load(Ordering::SeqCst), 0);
@@ -2403,7 +2403,7 @@ mod tests {
 
         // 流程记录过期、且回调未回传 state：授权码仍应可完成，不能因页面停留时间或缺少 state 被判过期。
         // 给出的中枢 IP 不可达 → 凭证落盘，并自动退回米家云端模式（不再要求补全中枢 IP）。
-        let callback = "http://127.0.0.1:8787/api/v1/accounts/xiaomi/oauth/callback?code=mock-code".to_string();
+        let callback = "http://127.0.0.1:8787/api/v1/accounts/xiaomi/oauth/callback?code=mock-code&state=xiaomi-returned-different-state".to_string();
         let res = hub.complete_account_oauth("xiaomi", OAuthCompleteRequest {
             flow_id: Some(start.flow_id.clone()), code: Some(callback), state: None, home_id: None, hub_ip: Some("127.0.0.1".into()),
         }).await.expect("complete");
