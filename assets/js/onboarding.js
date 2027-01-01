@@ -323,8 +323,8 @@
     var cl = ob.changelog && ob.changelog.changelog;
     html += '<div class="sec-head" style="margin-top:18px"><h2 class="sec-title" style="font-size:15px">更新记录</h2><span class="sec-note">每次更新附版本说明</span></div>';
     if (cl) {
-      var firstVer = cl.indexOf('## [');
-      if (firstVer > 0) cl = cl.slice(firstVer);
+      var firstM = cl.match(/^## \[\d/m);
+      if (firstM) cl = cl.slice(cl.indexOf(firstM[0]));
       html += '<div class="card ob-notes ob-changelog">' + mdToHtml(cl) + '</div>';
     }
     else html += '<div class="info-card"><div class="info-row"><span>更新记录</span><b>正在读取…</b></div></div>';

@@ -227,16 +227,45 @@ impl UpdateManager {
     }
 
     async fn fetch_changelog_section(&self, tag: &str, version: &str) -> Option<String> {
-        let url = format!("https://raw.githubusercontent.com/{}/{tag}/CHANGELOG.md", self.repo);
-        let text = self.http.get(&url).send().await.ok()?.text().await.ok()?;
-        let header = format!("## [{version}]");
-        let start = text.find(&header)?;
-        let rest = &text[start..];
-        let body_start = rest.find('\n')? + 1;
-        let body = &rest[body_start..];
-        let end = body.find("\n## [").unwrap_or(body.len());
-        let section = body[..end].trim();
-        if section.is_empty() { None } else { Some(section.to_string()) }
+        // 首选仓库原始 CHANGELOG（与内置更新记录同源）。
+        if let Ok(resp) = self
+            .http
+            .get(format!("https://raw.githubusercontent.com/{}/{tag}/CHANGELOG.md", self.repo))
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(text) = resp.text().await {
+                    let header = format!("## [{version}]");
+                    if let Some(start) = text.find(&header) {
+                        let rest = &text[start..];
+                        if let Some(nl) = rest.find('\n') {
+                            let body = &rest[nl + 1..];
+                            let end = body.find("\n## [").unwrap_or(body.len());
+                            let section = body[..end].trim();
+                            if !section.is_empty() {
+                                return Some(section.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // 某些网络访问不到 raw.githubusercontent.com，改从 Release 页面提取正文。
+        self.fetch_release_notes_html(tag).await
+    }
+
+    async fn fetch_release_notes_html(&self, tag: &str) -> Option<String> {
+        let url = format!("https://github.com/{}/releases/tag/{tag}", self.repo);
+        let html = self.http.get(&url).send().await.ok()?.text().await.ok()?;
+        let marker = "data-test-selector=\"body-content\"";
+        let at = html.find(marker)?;
+        let start = html[at..].find('>')? + at + 1;
+        let tail = &html[start..];
+        let end = tail.find("</div>")?;
+        let text = html_to_text(&tail[..end]);
+        let text = text.trim();
+        if text.is_empty() { None } else { Some(text.to_string()) }
     }
 
     /// 下载、校验并替换程序与前端资源；随后安排重启。
@@ -571,6 +600,33 @@ pub fn spawn_auto_update(manager: Arc<UpdateManager>, shutdown: tokio_util::sync
             }
         }
     });
+}
+
+
+/// 把 GitHub Release 页面里的简单 HTML 片段转成带 Markdown 列表标记的纯文本。
+fn html_to_text(html: &str) -> String {
+    let mut s = html.to_string();
+    for (a, b) in [("<br>", "\n"), ("<br/>", "\n"), ("<br />", "\n"), ("</p>", "\n\n"), ("</li>", "\n"), ("<li>", "- "), ("</h3>", "\n"), ("<h3>", "\n### "), ("</ul>", "\n")] {
+        s = s.replace(a, b);
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut in_tag = false;
+    for ch in s.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            c if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    let out = out
+        .replace("&nbsp;", " ")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&amp;", "&");
+    out.lines().map(|l| l.trim_end()).collect::<Vec<_>>().join("\n").trim().to_string()
 }
 
 #[cfg(test)]
