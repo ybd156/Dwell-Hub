@@ -670,9 +670,9 @@ impl UpdateManager {
                     return Err(msg);
                 }
             };
-            // 轮询等待应用中心真正把新版本落到安装目录（最多 45 秒）。
+            // 轮询等待应用中心真正把新版本落到安装目录（最多 180 秒；慢盘/机械盘上应用中心解包可能较久）。
             let mut installed = false;
-            for i in 0..90 {
+            for i in 0..(FNOS_INSTALL_WAIT_SECS * 2) {
                 if fnos_installed_version_matches(&version).await {
                     installed = true;
                     break;
@@ -684,7 +684,8 @@ impl UpdateManager {
             }
             if !installed {
                 let msg = format!(
-                    "飞牛应用中心命令已返回，但 45 秒内安装目录的 manifest 版本仍未变成 {}；为避免重复下载已停止自动重试。appcenter-cli 输出：{}",
+                    "飞牛应用中心命令已返回，但 {} 秒内安装目录的 manifest 版本仍未变成 {}；为避免重复下载已停止自动重试。appcenter-cli 输出：{}",
+                    FNOS_INSTALL_WAIT_SECS,
                     fnos_manifest_version(&version).unwrap_or_else(|| version.clone()),
                     if cli_out.is_empty() { "（无输出）".to_string() } else { cli_out }
                 );
@@ -951,6 +952,8 @@ impl UpdateManager {
 }
 
 /// 调用飞牛官方 `appcenter-cli install-fpk <路径>` 安装或升级应用包。
+const FNOS_INSTALL_WAIT_SECS: u64 = 180;
+
 /// 注意：不能用 `Command::output()`。应用中心命令可能派生后台子进程并继承标准输出/错误管道，
 /// `output()` 会一直等到管道 EOF，表现为界面永远停在“正在交给飞牛应用中心安装新版本”。
 /// 这里把输出重定向到日志文件，只等待直接子进程退出，并给命令本身设置超时。
