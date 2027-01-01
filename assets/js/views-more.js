@@ -271,8 +271,7 @@
       + menu('moon', '#E4E9F7', '#4B5B8F', '免打扰', st.dnd ? '22:00–07:00' : '未开启', 'data-act="toggle-setting" data-key="dnd"')
       + '</div><div class="menu menu-c">'
       + menu('settings', '#ECEAE3', '#5E6A62', '通用设置', '', 'data-act="open-settings"')
-      + menu('info-circle', '#ECEAE3', '#5E6A62', '系统更新', 'v' + ((QJ.live && QJ.live.version) || '—'), 'data-go="#/update"')
-      + menu('info-circle', '#ECEAE3', '#5E6A62', '关于栖居', 'v' + ((QJ.live && QJ.live.version) || '—'), 'data-act="about"')
+      + menu('info-circle', '#ECEAE3', '#5E6A62', '系统更新与关于', 'v' + ((QJ.live && QJ.live.version) || '—'), 'data-go="#/update"')
       + '</div>';
   };
 
@@ -336,8 +335,11 @@
         }
         if (b.oauthUrl && !b.pending.length) {
           html += '<div class="field"><label>第一步 · 打开授权页面</label><a class="bind-oauth-link" href="' + esc(b.oauthUrl) + '" target="_blank" rel="noopener noreferrer">' + ic('link') + '<span>在浏览器打开小米授权页</span></a><div class="m-sub" style="margin-top:6px;overflow-wrap:anywhere">若浏览器没有自动打开，请复制此链接：<br>' + esc(b.oauthUrl) + '</div></div>'
-            + '<div class="add-note" style="margin:0 0 12px">' + ic('info-circle') + '<span>看到「无法访问此网站 / 找不到 homeassistant.local 的 DNS 地址」是正常的：那是授权完成后的回调页。不要关掉那个标签页，按 <b>Ctrl+L</b> 后 <b>Ctrl+C</b> 复制地址栏里的完整地址（必须包含 <b>?code=…&amp;state=…</b>），回到本页粘贴到下面。</span></div>'
-            + '<div class="field"><label for="bind-oauth-code">第二步 · 粘贴回调地址或授权码</label><input id="bind-oauth-code" type="text" maxlength="2048" value="' + esc(b.oauthCode || '') + '" data-bind-field="oauthCode" autocomplete="off" placeholder="http://homeassistant.local:8123/?code=…&state=…"><button class="btn soft bind-paste" type="button" data-act="bind-paste">' + ic('copy') + '<span>从剪贴板读取并回填</span></button></div>'
+            + (b.oauthAuto
+              ? '<div class="add-note" style="margin:0 0 12px">' + ic('circle-check') + '<span><b>自动回调已就绪</b>：保持本页打开。在浏览器完成小米登录并同意授权后，中枢会自动接收回调、绑定账号并刷新设备，无需复制粘贴。</span></div>'
+                + '<div class="m-sub" style="margin:0 0 10px">如果浏览器提示无法访问回调地址，或等待超过 1 分钟仍未完成，可把地址栏里的完整回调地址粘贴到下方手动完成：</div>'
+              : '<div class="add-note" style="margin:0 0 12px">' + ic('info-circle') + '<span>看到「无法访问此网站 / 找不到 homeassistant.local 的 DNS 地址」是正常的：那是授权完成后的回调页。不要关掉那个标签页，按 <b>Ctrl+L</b> 后 <b>Ctrl+C</b> 复制地址栏里的完整地址（必须包含 <b>?code=…&amp;state=…</b>），回到本页粘贴到下面。</span></div>')
+            + '<div class="field"><label for="bind-oauth-code">' + (b.oauthAuto ? '手动兜底 · 粘贴回调地址或授权码' : '第二步 · 粘贴回调地址或授权码') + '</label><input id="bind-oauth-code" type="text" maxlength="2048" value="' + esc(b.oauthCode || '') + '" data-bind-field="oauthCode" autocomplete="off" placeholder="http://homeassistant.local:8123/?code=…&state=…"><button class="btn soft bind-paste" type="button" data-act="bind-paste">' + ic('copy') + '<span>从剪贴板读取并回填</span></button></div>'
             + '<div class="add-note" style="margin:0">' + ic('shield-lock') + '<span>授权链接 15 分钟内有效；state 由中枢校验，授权码只能使用一次。</span></div>';
         }
       } else {

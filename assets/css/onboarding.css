@@ -92,7 +92,8 @@
 .ob-notes .ob-ver { font-family: var(--font-num); color: var(--pine); }
 .ob-notes h3 small { font-size: 11.5px; font-weight: 500; color: var(--muted); }
 .ob-notes h4 { font-size: 13px; font-weight: 700; color: var(--ink); margin: 12px 0 2px; }
-.ob-notes ul { margin: 4px 0 6px; padding-left: 18px; }
+.ob-notes ul, .ob-notes ol { margin: 4px 0 6px; padding-left: 20px; }
+.ob-notes ol { list-style: decimal; }
 .ob-notes li { margin: 3px 0; }
 .ob-notes p { margin: 4px 0; }
 .ob-notes code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; background: var(--surface-2); padding: 1px 5px; border-radius: 6px; }

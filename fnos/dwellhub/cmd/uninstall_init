@@ -11,14 +11,10 @@ fi
 stop_lingering_processes
 cleanup_runtime_files
 
-if wizard_remove_requested; then
-    log_info "Removing all application data in ${PKGVAR} (accounts, devices, scenes, cameras, settings)."
-    if cleanup_all_data; then
-        log_info "All application data removed."
-    else
-        log_error "Failed to remove some application data in ${PKGVAR}."
-    fi
+log_info "Removing all application data in ${PKGVAR} (accounts, devices, scenes, cameras, settings)."
+if cleanup_all_data; then
+    log_info "All application data removed."
 else
-    log_info "Data kept in ${PKGVAR}; runtime files (pid/socket/update cache) cleaned."
+    log_error "Failed to remove some application data in ${PKGVAR}."
 fi
 exit 0

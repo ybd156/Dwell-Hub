@@ -97,6 +97,9 @@ pub struct OAuthStartView {
     pub state: String,
     /// 授权流程有效期（秒）。
     pub expires_in_secs: i64,
+    /// 中枢是否已就绪局域网自动回调（监听 8123 并通过 mDNS 广播 homeassistant.local）。
+    #[serde(default)]
+    pub auto_callback: bool,
 }
 
 /// 小米 OAuth 回调完成请求。`code` 可直接填授权码，也可粘贴完整回调 URL；`state` 可选（回调路由会带）。

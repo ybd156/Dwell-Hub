@@ -614,6 +614,13 @@
   }
   live.refreshAdapters = refreshAdapters;
   live.refreshAccounts = refreshAccounts;
+  // 只读查询账号列表，不触发全局重绘（用于 OAuth 自动回调轮询，避免打断用户输入）。
+  live.peekAccounts = function () {
+    if (live.mode !== 'live') return Promise.resolve([]);
+    return fetchJSON('/api/v1/accounts', {}, 5000).then(function (r) {
+      return (r.ok && Array.isArray(r.body)) ? r.body : [];
+    }).catch(function () { return []; });
+  };
   live.setDeviceRoom = function (id, roomId, roomName) {
     if (live.mode !== 'live') return Promise.resolve({ ok: false, message: '未连接家庭中枢' });
     return sendJSON('PUT', '/api/v1/devices/' + encodeURIComponent(id) + '/room', { room_id: roomId || null, room_name: roomName || '' }, 8000).then(function (r) {

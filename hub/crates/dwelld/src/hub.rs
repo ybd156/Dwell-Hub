@@ -1360,7 +1360,9 @@ impl HubBackend for Hub {
         let store = self
             .store()
             .ok_or_else(|| AppError::Unsupported("模拟模式不支持账号绑定".into()))?;
-        crate::account::start_xiaomi_oauth(store, req).await
+        let mut view = crate::account::start_xiaomi_oauth(store, req).await?;
+        view.auto_callback = crate::xiaomi_callback::is_active();
+        Ok(view)
     }
 
     async fn complete_account_oauth(

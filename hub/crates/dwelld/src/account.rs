@@ -871,6 +871,7 @@ pub async fn start_xiaomi_oauth(
         auth_url,
         state,
         expires_in_secs: OAUTH_FLOW_TTL_MS / 1000,
+        auto_callback: false,
     })
 }
 

@@ -115,7 +115,7 @@
     var plat = s.platform === 'fnos' ? '飞牛 OS 原生应用' : '独立运行';
     return '<div class="ob-mask" role="dialog" aria-modal="true" aria-label="首次配置引导">'
       + '<div class="ob-card">'
-      + '<div class="ob-brand"><span class="ob-logo">' + ic('leaf') + '</span><div><b>栖居 Dwell-Hub</b><span>v' + esc(s.version) + ' · ' + plat + '</span></div></div>'
+      + '<div class="ob-brand"><span class="ob-logo">' + ic('leaf') + '</span><div><b>栖居</b><span>v' + esc(s.version) + ' · ' + plat + '</span></div></div>'
       + '<div class="ob-hero"><span class="ob-hero-ic">' + ic('home-2') + '</span><h2>欢迎，先把这个家配置好</h2><p>只需三步：确认家庭信息、选择是否自动更新，就可以开始绑定生态账号与添加设备。</p></div>'
       + '<ul class="ob-points">'
       + '<li>' + ic('shield-check') + '<div><b>本地优先</b><span>设备控制、场景与自动化都在家庭中枢内完成</span></div></li>'
@@ -138,7 +138,7 @@
     }
     return '<div class="ob-mask" role="dialog" aria-modal="true" aria-label="首次配置引导">'
       + '<div class="ob-card">'
-      + '<div class="ob-brand"><span class="ob-logo">' + ic('leaf') + '</span><div><b>栖居 Dwell-Hub</b><span>v' + esc(s.version) + ' · 首次配置</span></div></div>'
+      + '<div class="ob-brand"><span class="ob-logo">' + ic('leaf') + '</span><div><b>栖居</b><span>v' + esc(s.version) + ' · 首次配置</span></div></div>'
       + '<h2 class="ob-title">家庭信息</h2><p class="ob-sub">这些信息只保存在这台家庭中枢里，用来显示家庭名称与计算自动化时间。</p>'
       + '<div class="field"><label for="ob-home-name">家庭名称</label><input id="ob-home-name" maxlength="32" autocomplete="off" placeholder="例如：我的家" value="' + esc(f.home_name || '') + '"></div>'
       + '<div class="field"><label for="ob-timezone">所在时区</label><select id="ob-timezone">' + opts + '</select></div>'
@@ -285,8 +285,8 @@
   }
   function mdToHtml(src) {
     var lines = String(src || '').replace(/\r/g, '').split('\n');
-    var out = '', inList = false;
-    function closeList() { if (inList) { out += '</ul>'; inList = false; } }
+    var out = '', listTag = '';
+    function closeList() { if (listTag) { out += '</' + listTag + '>'; listTag = ''; } }
     for (var i = 0; i < lines.length; i++) {
       var line = lines[i];
       var m;
@@ -297,7 +297,8 @@
         out += '<h3><span class="ob-ver">v' + esc(m[1]) + '</span>' + (m[2] ? '<small>' + esc(m[2]) + '</small>' : '') + '</h3>';
       }
       else if ((m = line.match(/^##\s+(.*)$/))) { closeList(); out += '<h3>' + inlineMd(m[1]) + '</h3>'; }
-      else if ((m = line.match(/^\s*[-*]\s+(.*)$/))) { if (!inList) { out += '<ul>'; inList = true; } out += '<li>' + inlineMd(m[1]) + '</li>'; }
+      else if ((m = line.match(/^\s*[-*]\s+(.*)$/))) { if (listTag !== 'ul') { closeList(); out += '<ul>'; listTag = 'ul'; } out += '<li>' + inlineMd(m[1]) + '</li>'; }
+      else if ((m = line.match(/^\s*\d+[.、)]\s+(.*)$/))) { if (listTag !== 'ol') { closeList(); out += '<ol>'; listTag = 'ol'; } out += '<li>' + inlineMd(m[1]) + '</li>'; }
       else if (!line.trim()) { closeList(); }
       else { closeList(); out += '<p>' + inlineMd(line) + '</p>'; }
     }

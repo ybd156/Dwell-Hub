@@ -44,16 +44,18 @@ cleanup_runtime_files() {
 
 # 删除应用数据目录下的全部内容（账号凭据、设备、场景、摄像头、配置、日志、密钥）。
 cleanup_all_data() {
-    case "${PKGVAR}" in
-        "" | "/" ) log_error "拒绝删除不安全的 PKGVAR 路径：'${PKGVAR}'"; return 1 ;;
-    esac
-    rm -rf "${PKGVAR}" 2>/dev/null || return 1
+    local d rc=0
+    for d in "${PKGVAR}" "${PKGTMP}" "${PKGETC}" "/var/apps/${APPNAME}/var" "/var/apps/${APPNAME}/tmp" "/var/apps/${APPNAME}/etc"; do
+        case "${d}" in
+            "" | "/" | "/var" | "/var/apps" ) continue ;;
+        esac
+        if [ -e "${d}" ]; then
+            rm -rf -- "${d}" 2>/dev/null || rc=1
+            [ -e "${d}" ] && rc=1
+        fi
+    done
     rm -f "${APPDEST}/app.sock" "${APPDEST}/bin/dwelld.old" "${APPDEST}/bin/.dwelld.new" 2>/dev/null || true
-    case "${PKGTMP}" in
-        "" | "/" ) ;;
-        *) rm -rf "${PKGTMP}" 2>/dev/null || true ;;
-    esac
-    return 0
+    return "${rc}"
 }
 
 # 列出本应用残留的进程（dwelld 本体与 main __supervise 守护）。只匹配本应用路径，避免误伤其它应用。

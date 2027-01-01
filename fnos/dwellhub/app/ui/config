@@ -1,7 +1,7 @@
 {
   ".url": {
     "dwellhub.main": {
-      "title": "栖居 Dwell-Hub",
+      "title": "栖居",
       "icon": "images/icon_{0}.png",
       "type": "iframe",
       "protocol": "",

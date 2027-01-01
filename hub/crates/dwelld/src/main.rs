@@ -9,6 +9,7 @@ mod account;
 mod config;
 mod hub;
 mod update;
+mod xiaomi_callback;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -476,6 +477,7 @@ async fn run_real(args: &Args) -> anyhow::Result<()> {
     }
     account::spawn_renewal_scheduler(store.clone(), shutdown.clone(), hub.clone());
     update::spawn_auto_update(updater.clone(), shutdown.clone());
+    xiaomi_callback::spawn(hub.clone(), shutdown.clone());
     let api_cfg = ApiConfig {
         bind: parse_bind(&bind_text)?,
         static_dir,

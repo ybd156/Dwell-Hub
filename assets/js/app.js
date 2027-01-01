@@ -50,6 +50,40 @@
     }, 2300);
   }
 
+  /* 小米 OAuth 自动回调：保持本页打开时轮询绑定状态，成功后自动刷新，无需复制粘贴。 */
+  function stopOAuthPoll(b) {
+    if (b && b.oauthTimer) { clearInterval(b.oauthTimer); b.oauthTimer = null; }
+  }
+  function xiaomiBindSig(list) {
+    return JSON.stringify((list || []).filter(function (a) { return a.ecosystem === 'xiaomi'; }).map(function (a) { return [a.account, a.bound_at, a.status, a.connected_devices]; }));
+  }
+  function watchOAuth(b) {
+    stopOAuthPoll(b);
+    b.oauthBaseline = xiaomiBindSig(QJ.live.accounts);
+    b.oauthTimer = setInterval(function () {
+      if (QJS.bind !== b || !b.oauthUrl || !b.oauthAuto) { stopOAuthPoll(b); return; }
+      QJ.live.peekAccounts().then(function (list) {
+        if (QJS.bind !== b || !b.oauthUrl) return;
+        if (xiaomiBindSig(list) === b.oauthBaseline) return;
+        var xb = list.filter(function (a) { return a.ecosystem === 'xiaomi'; }).sort(function (a, c) { return (c.bound_at || 0) - (a.bound_at || 0); })[0];
+        if (!xb) return;
+        stopOAuthPoll(b);
+        b.oauthUrl = ''; b.oauthCode = ''; b.oauthState = ''; b.oauthFlow = ''; b.oauthAuto = false;
+        b.account = xb.account || '米家账号';
+        if (xb.status === 'active') {
+          b.pending = [];
+          b.result = { binding: xb, added_devices: xb.connected_devices || 0, pending_devices: [], warnings: [] };
+          toast('米家绑定成功 · 已接入 ' + (xb.connected_devices || 0) + ' 台设备');
+        } else {
+          b.pending = [{ device_id: 'xiaomi:hub', name: '家庭中枢网关', kind: 'hub', reason: '未发现可连接的小米中枢网关，请填写中枢局域网 IP' }];
+          b.result = { binding: xb, added_devices: 0, pending_devices: b.pending, warnings: [] };
+          toast('授权完成 · 还需补全中枢网关 IP', true);
+        }
+        QJ.live.refreshAccounts().then(function () { if (current.name === 'accounts') paint(true); });
+      });
+    }, 2000);
+  }
+
   /* ---------------- 底部弹层 ---------------- */
   var sheetTimer = null, sheetKind = '';
   function openSheet(html, kind) {
@@ -104,17 +138,6 @@
       + '<div class="sheet-row"><span>外观</span><span style="' + val + '">暖白 · 跟随系统</span></div>'
       + '<div class="sheet-row"><span>版本</span><span style="' + val + '">' + (liveNow() ? '栖居 v' + (QJ.live.version || '0.1.0') + ' · 真机模式' : '栖居 v2.4.0 (2412) · 演示模式') + '</span></div>'
       + '<button class="btn soft" style="margin-top:14px" data-act="close-sheet">完成</button>';
-  }
-  function aboutSheet() {
-    var val = 'color:var(--muted);font-weight:500;font-size:12.5px';
-    var liveEcos = QJ.ECO_ORDER.filter(function (k) { return QJ.store.ecos[k] && QJ.store.ecos[k].connected; }).map(function (k) { return QJ.eco(k).name; }).join(' · ') || '暂未连接';
-    return '<h3>关于栖居</h3><p class="sheet-sub">栖居是一套「本地优先」的全屋智能系统：设备控制与自动化在家庭中枢内完成，云端只负责远程访问与生态授权。</p>'
-      + '<div class="sheet-row"><span>应用版本</span><span style="' + val + '">' + (liveNow() ? 'v' + (QJ.live.version || '0.1.0') + ' · 真机模式' : 'v2.4.0 · 演示模式') + '</span></div>'
-      + '<div class="sheet-row"><span>家庭中枢固件</span><span style="' + val + '">' + (liveNow() ? 'dwelld ' + (QJ.live.version || '—') + (QJ.live.simulated ? ' · 模拟后端（非真机）' : ' · 真机模式') : (QJ.live && QJ.live.mode === 'demo' ? '未连接 · 演示模式' : '正在探测…')) + '</span></div>'
-      + '<div class="sheet-row"><span>' + (liveNow() ? '已连通生态' : '支持协议') + '</span><span style="' + val + '">' + (liveNow() ? liveEcos : 'Matter · Zigbee 3.0 · Thread · Wi-Fi · BLE Mesh') + '</span></div>'
-      + '<div class="sheet-row"><span>已纳管设备</span><span style="' + val + '">' + QJ.store.devices.length + ' 台 · ' + (liveNow() ? connectedEcos() : QJ.ECO_ORDER.length) + ' 个生态</span></div>'
-      + '<div class="sheet-row"><span>数据存储</span><span style="' + val + '">' + (liveNow() ? (QJ.live.simulated ? '模拟中枢内存态（重启即清空）' : '家庭中枢 SQLite（本地持久化）') : '本地优先 · 端到端加密') + '</span></div>'
-      + '<button class="btn soft" style="margin-top:14px" data-act="close-sheet">关闭</button>';
   }
   function inviteSheet() {
     if (liveNow()) {
@@ -537,7 +560,6 @@
         break;
       }
       case 'open-settings': openSheet(settingsSheet(), 'settings'); break;
-      case 'about': openSheet(aboutSheet(), 'about'); break;
       case 'invite': openSheet(inviteSheet(), 'invite'); break;
       case 'copy-code': {
         if (liveNow()) { toast('真机模式尚未接入家庭成员邀请'); break; }
@@ -592,8 +614,8 @@
       /* --- 账号绑定（真实生态） --- */
       case 'bind-eco': {
         var be = el.getAttribute('data-eco');
-        if (!QJS.bind) QJS.bind = { eco: be, account: '', password: '', region: 'cn', addresses: {}, pending: [], result: null, busy: false, error: '', oauthUrl: '', oauthState: '', oauthFlow: '', oauthCode: '' };
-        if (QJS.bind.eco !== be) { QJS.bind.eco = be; QJS.bind.pending = []; QJS.bind.result = null; QJS.bind.error = ''; QJS.bind.addresses = {}; QJS.bind.password = ''; QJS.bind.oauthUrl = ''; QJS.bind.oauthState = ''; QJS.bind.oauthFlow = ''; QJS.bind.oauthCode = ''; }
+        if (!QJS.bind) QJS.bind = { eco: be, account: '', password: '', region: 'cn', addresses: {}, pending: [], result: null, busy: false, error: '', oauthUrl: '', oauthState: '', oauthFlow: '', oauthCode: '', oauthAuto: false, oauthTimer: null, oauthBaseline: '' };
+        if (QJS.bind.eco !== be) { stopOAuthPoll(QJS.bind); QJS.bind.eco = be; QJS.bind.pending = []; QJS.bind.result = null; QJS.bind.error = ''; QJS.bind.addresses = {}; QJS.bind.password = ''; QJS.bind.oauthUrl = ''; QJS.bind.oauthState = ''; QJS.bind.oauthFlow = ''; QJS.bind.oauthCode = ''; QJS.bind.oauthAuto = false; QJS.bind.oauthBaseline = ''; }
         paint(true); break;
       }
       case 'bind-paste': {
@@ -628,7 +650,9 @@
             if (res && res.ok) {
               var o = res.result || {};
               b.oauthUrl = o.auth_url || ''; b.oauthState = o.state || ''; b.oauthFlow = o.flow_id || '';
-              toast('授权链接已生成 · 在浏览器完成米家登录后粘贴回调地址');
+              b.oauthAuto = !!o.auto_callback;
+              if (b.oauthAuto) { watchOAuth(b); toast('授权链接已生成 · 完成授权后会自动绑定，无需复制回调地址'); }
+              else toast('授权链接已生成 · 在浏览器完成米家登录后粘贴回调地址');
             } else {
               b.error = (res && res.message) || '无法生成授权链接';
               toast('无法生成授权链接：' + b.error, true);
@@ -640,6 +664,7 @@
         if (isXm && !b.pending.length) {
           var rawCode = String(b.oauthCode || '').trim();
           if (!rawCode) { b.error = '请粘贴米家授权后的回调地址或 code'; paint(true); break; }
+          stopOAuthPoll(b);
           b.busy = true; b.error = ''; b.result = null; paint(true);
           QJ.live.completeXiaomiOAuth({ flow_id: b.oauthFlow || '', code: rawCode, state: b.oauthState || '' }).then(function (res) {
             b.busy = false;
@@ -647,7 +672,7 @@
               var out = res.result || {};
               b.result = out;
               b.pending = Array.isArray(out.pending_devices) ? out.pending_devices : [];
-              b.oauthUrl = ''; b.oauthCode = ''; b.oauthState = ''; b.oauthFlow = '';
+              b.oauthUrl = ''; b.oauthCode = ''; b.oauthState = ''; b.oauthFlow = ''; b.oauthAuto = false;
               b.account = (out.binding && out.binding.account) || '米家账号';
               if (b.pending.length) toast('已读取米家云凭证 · 还需补全中枢网关 IP', true);
               else toast('米家绑定成功 · 已接入 ' + (out.added_devices || 0) + ' 台设备');
@@ -671,6 +696,7 @@
         // 美的补 IP 时后端复用 vault 密钥，不需要也不应再带密码；格力补 IP 需要重新登录云账号；米家补的是中枢 IP，凭据在 vault 中。
         var pwd = (b.pending.length && (b.eco === 'midea' || isXm)) ? '' : String(b.password || '');
         var payload = { ecosystem: b.eco, account: acc, password: pwd, region: b.region || 'cn', addresses: addresses, auto_renew: !!b.autoRenew };
+        stopOAuthPoll(b);
         b.busy = true; b.error = ''; b.result = null; paint(true);
         QJ.live.bindAccount(payload).then(function (res) {
           b.busy = false;
@@ -1149,7 +1175,7 @@
     var userName = live ? (au ? au.username : '本机管理员') : '未连接';
     var userRole = live ? (au ? (au.is_admin ? (au.source === 'fnos' ? '飞牛管理员' : '独立模式 · 全部权限') : '飞牛成员 · ' + policyLabel(au.member_policy)) : '本机账户') : '—';
     sidebar.innerHTML = ''
-      + '<div class="sb-brand"><span class="sb-logo">' + ic('leaf') + '</span><span class="sb-brand-text"><b>栖居</b><em>Dwell-Hub · 全屋智能</em></span></div>'
+      + '<div class="sb-brand"><span class="sb-logo">' + ic('leaf') + '</span><span class="sb-brand-text"><b>栖居</b><em>全屋智能</em></span></div>'
       + '<button class="sb-home" data-go="#/family" aria-label="' + QJ.esc(homeTitle) + '"><span class="sb-home-ic">' + ic('home-2') + '</span><span class="sb-home-text"><b>' + QJ.esc(homeTitle) + '</b><small><i style="background:' + L.dot + '"></i>' + L.label + '</small></span></button>'
       + '<div class="sb-label">导航</div>'
       + '<nav class="sb-nav" aria-label="主导航">' + TABS.map(function (t) {

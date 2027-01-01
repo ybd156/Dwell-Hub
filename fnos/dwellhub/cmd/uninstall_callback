@@ -15,29 +15,15 @@ log_info() {
     if [ -n "${LOG}" ]; then printf '%s\n' "$*" >"${LOG}" 2>/dev/null || true; fi
 }
 
-remove_raw="${wizard_remove_data:-${WIZARD_REMOVE_DATA:-${TRIM_WIZARD_REMOVE_DATA:-${remove_data:-}}}}"
-remove_norm="$(printf '%s' "${remove_raw}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
-case "${remove_norm}" in
-    true | 1 | yes | on | y | 是)
-        case "${PKGVAR}" in
-            "" | "/" ) log_info "Refusing to remove unsafe PKGVAR path '${PKGVAR}'." ;;
-            *)
-                rm -rf "${PKGVAR}" 2>/dev/null || true
-                case "${PKGTMP}" in
-                    "" | "/" ) ;;
-                    *) rm -rf "${PKGTMP}" 2>/dev/null || true ;;
-                esac
-                log_info "All application data removed."
-                ;;
-        esac
-        ;;
-    *)
-        # 保留业务数据，但运行期缓存与临时文件不应留下。
-        rm -rf "${PKGVAR}/updates" 2>/dev/null || true
-        rm -f "${PKGVAR}/dwelld.pid" "${PKGVAR}/dwelld.child.pid" 2>/dev/null || true
-        log_info "Data was kept in ${PKGVAR}."
-        ;;
-esac
+# 卸载即彻底清理：不依赖向导开关或环境变量是否传入，重复执行也安全。
+PKGETC="${TRIM_PKGETC:-/var/apps/${APPNAME}/etc}"
+for d in "${PKGVAR}" "${PKGTMP}" "${PKGETC}" "/var/apps/${APPNAME}/var" "/var/apps/${APPNAME}/tmp" "/var/apps/${APPNAME}/etc"; do
+    case "${d}" in
+        "" | "/" | "/var" | "/var/apps" ) continue ;;
+    esac
+    if [ -e "${d}" ]; then rm -rf -- "${d}" 2>/dev/null || true; fi
+done
+log_info "All application data removed."
 rm -f "${APPDEST}/app.sock" "${APPDEST}/bin/dwelld.old" "${APPDEST}/bin/.dwelld.new" 2>/dev/null || true
 log_info "${APPNAME} removed."
 exit 0
