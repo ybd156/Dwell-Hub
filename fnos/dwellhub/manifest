@@ -1,5 +1,5 @@
 appname = dwellhub
-version = 2027.1.5
+version = 2027.1.6
 display_name = 栖居 Dwell-Hub
 desc = 本地优先的全屋智能中枢：设备控制、场景与自动化、安防、消息，以及小米米家、格力+、美的美居与 ONVIF / RTSP / GB/T 28181 摄像头接入。<br /><br />· <strong>飞牛统一账号</strong>：接入飞牛 OS 统一网关，管理员与普通成员用各自飞牛账号登录，成员权限可设为禁止访问 / 只读 / 可控制设备；<br />· <strong>多生态绑定</strong>：在应用内扫码或登录绑定小米、格力、美的账号；<br />· <strong>摄像头</strong>：实时预览、录像、云台、对讲与移动侦测；<br />· <strong>在线更新</strong>：版本号按「年份.月份.日.第几次修改」，每次更新附版本说明，可开启自动更新。
 source = thirdparty
@@ -14,4 +14,4 @@ desktop_applaunchname = dwellhub.main
 ctl_stop = true
 checkport = false
 disable_authorization_path = false
-changelog = 2027.01.01.5 内置更新线路可选（智能选择 / 官方直连 / gh-proxy.com / gh-proxy.org / ghproxy.net），检查与下载自动回退；修复飞牛卸载残留，删除数据时清理整个应用数据目录。
+changelog = 2027.01.01.6 内置更新线路可选（智能选择 / 官方直连 / gh-proxy.com / gh-proxy.org / ghproxy.net），检查与下载自动回退；修复飞牛卸载残留，删除数据时清理整个应用数据目录。

@@ -693,7 +693,9 @@ impl UpdateManager {
             g.status.last_error = None;
             g.status.clone()
         };
-        self.schedule_restart();
+        // 注意：替换后 /proc/self/exe 会指向被改名的 dwelld.old（旧程序），
+        // 必须把替换前记录的目标路径传下去，独立运行时才能拉起新程序。
+        self.schedule_restart(current_exe);
         Ok(status)
     }
 
@@ -759,7 +761,7 @@ impl UpdateManager {
         }
     }
 
-    fn schedule_restart(&self) {
+    fn schedule_restart(&self, exe: std::path::PathBuf) {
         if self.restarting.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -769,15 +771,15 @@ impl UpdateManager {
                 info!("更新完成，退出码 {RESTART_EXIT_CODE} 交由守护脚本重启");
                 std::process::exit(RESTART_EXIT_CODE);
             }
-            if let Ok(exe) = std::env::current_exe() {
-                let args: Vec<String> = std::env::args().skip(1).collect();
-                match std::process::Command::new(&exe).args(&args).spawn() {
-                    Ok(child) => {
-                        info!(pid = child.id(), "更新完成，已拉起新进程并退出旧进程");
-                        std::process::exit(0);
-                    }
-                    Err(e) => warn!(error = %e, "拉起新进程失败，请手动重启 dwelld"),
+            // exe 是替换前记录的目标程序路径（新程序已写到这里）；
+            // 不要用 current_exe()：旧进程的可执行文件已被改名为 .old，会重新拉起旧版本。
+            let args: Vec<String> = std::env::args().skip(1).collect();
+            match std::process::Command::new(&exe).args(&args).spawn() {
+                Ok(child) => {
+                    info!(pid = child.id(), exe = %exe.display(), "更新完成，已拉起新进程并退出旧进程");
+                    std::process::exit(0);
                 }
+                Err(e) => warn!(error = %e, exe = %exe.display(), "拉起新进程失败，请手动重启 dwelld"),
             }
         });
     }
