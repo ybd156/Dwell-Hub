@@ -58,6 +58,7 @@
     dismissed: false,
     loadedMode: '',
     updateBusy: '',
+    updatePoll: null,
     toast: null,
     repaint: null,
     key: ''
@@ -225,7 +226,9 @@
     ob.updateBusy = 'apply';
     if (ob.repaint) ob.repaint();
     if (ob.toast) ob.toast('开始下载并校验更新包…');
+    startUpdatePoll();
     api('POST', '/api/v1/update/apply', {}, 620000).then(function (r) {
+      stopUpdatePoll();
       ob.updateBusy = '';
       if (r.ok && r.body) {
         ob.update = r.body;
@@ -233,6 +236,22 @@
       } else if (ob.toast) ob.toast('更新失败：' + msgOf(r), true);
       if (ob.repaint) ob.repaint();
     });
+  }
+
+  function stopUpdatePoll() {
+    if (ob.updatePoll) { clearInterval(ob.updatePoll); ob.updatePoll = null; }
+  }
+
+  // 安装期间每秒拉一次进度：下载字节数、当前阶段（下载/校验/解包/安装/重启）。
+  function startUpdatePoll() {
+    if (ob.updatePoll) return;
+    ob.updatePoll = setInterval(function () {
+      api('GET', '/api/v1/update', undefined, 5000).then(function (r) {
+        if (!r.ok || !r.body) return;
+        ob.update = r.body;
+        if (ob.repaint) ob.repaint();
+      });
+    }, 700);
   }
 
   function doToggleAuto() {
@@ -316,6 +335,17 @@
     if (n >= 1024) return (n / 1024).toFixed(0) + ' KB';
     return n + ' B';
   }
+  function stageText(u) {
+    var pct = u.total_bytes ? Math.min(100, Math.round((u.downloaded_bytes / u.total_bytes) * 100)) : 0;
+    switch (u.stage) {
+      case 'downloading': return '正在下载更新包 ' + fmtBytes(u.downloaded_bytes) + (u.total_bytes ? ' / ' + fmtBytes(u.total_bytes) + '（' + pct + '%）' : '');
+      case 'verifying': return '下载完成，正在校验更新包…';
+      case 'extracting': return '校验通过，正在解包…';
+      case 'installing': return '正在替换程序与前端资源…';
+      case 'restarting': return '安装完成，正在重启家庭中枢…';
+      default: return u.downloading ? ('正在下载更新包 ' + fmtBytes(u.downloaded_bytes)) : '正在准备更新…';
+    }
+  }
 
   QJV.update = function () {
     var u = ob.update;
@@ -325,10 +355,11 @@
       return head + '<div class="empty">' + ic('info-circle') + '<b>正在读取更新状态…</b><span>稍候片刻</span></div>';
     }
     var busy = ob.updateBusy;
+    var applying = busy === 'apply' || !!u.stage;
     var stateText, stateCls = '';
     if (busy === 'check') { stateText = '正在检查更新…'; stateCls = 'busy'; }
     else if (busy === 'source') { stateText = '正在切换更新线路…'; stateCls = 'busy'; }
-    else if (busy === 'apply') { stateText = u.downloading ? ('正在下载更新包 ' + fmtBytes(u.downloaded_bytes) + (u.total_bytes ? ' / ' + fmtBytes(u.total_bytes) : '')) : '正在准备更新…'; stateCls = 'busy'; }
+    else if (applying) { stateText = stageText(u); stateCls = 'busy'; }
     else if (u.restart_required) { stateText = '已安装 v' + (u.applied_version || '') + '，等待中枢重启生效'; stateCls = 'ok'; }
     else if (u.last_error) { stateText = u.last_error; stateCls = 'err'; }
     else if (u.available) { stateText = '发现新版本 v' + (u.latest_version || ''); stateCls = 'new'; }
@@ -350,10 +381,12 @@
       + '<div class="ob-upd-hero"><div class="ob-upd-ver"><span>当前版本</span><b>v' + esc(cur) + '</b><small>版本号规则：年份.月份.日.第几次修改</small></div>'
       + '<div class="ob-upd-state ' + stateCls + '">' + (stateCls === 'busy' ? '<i class="ob-spin"></i>' : '') + '<span>' + esc(stateText) + '</span></div>'
       + '<div class="ob-upd-meta"><span>上次检查 ' + fmtTime(u.checked_at_ms) + '</span><span>' + routeMeta + '</span></div>'
-      + (busy === 'apply' && u.total_bytes ? '<div class="ob-bar"><i style="width:' + Math.min(100, Math.round((u.downloaded_bytes / u.total_bytes) * 100)) + '%"></i></div>' : '')
+      + (applying ? (u.total_bytes && u.stage !== 'restarting' && u.stage !== 'verifying' && u.stage !== 'extracting' && u.stage !== 'installing'
+          ? '<div class="ob-bar"><i style="width:' + Math.min(100, Math.round((u.downloaded_bytes / u.total_bytes) * 100)) + '%"></i></div>'
+          : '<div class="ob-bar indet"><i></i></div>') : '')
       + '<div class="ob-upd-btns">'
-      + '<button class="btn soft" data-ob-act="check"' + (busy ? ' disabled' : '') + '>' + (busy === 'check' ? '检查中…' : '检查更新') + '</button>'
-      + (u.available || u.restart_required ? '<button class="btn" data-ob-act="apply"' + (busy || u.restart_required ? ' disabled' : '') + '>' + (busy === 'apply' ? '更新中…' : (u.restart_required ? '等待重启' : '立即更新')) + '</button>' : '')
+      + '<button class="btn soft" data-ob-act="check"' + (busy || applying ? ' disabled' : '') + '>' + (busy === 'check' ? '检查中…' : '检查更新') + '</button>'
+      + (u.available || u.restart_required || applying ? '<button class="btn" data-ob-act="apply"' + (busy || applying || u.restart_required ? ' disabled' : '') + '>' + (applying ? '更新中…' : (u.restart_required ? '等待重启' : '立即更新')) + '</button>' : '')
       + '</div></div>'
       + '<div class="ob-src">'
       + '<div class="ob-src-head"><b>更新线路</b><span>' + (busy === 'source' ? '正在切换…' : '内置线路，自动回退，无需填写地址') + '</span></div>'

@@ -21,8 +21,9 @@ use dwell_account::xiaomi::{
 use dwell_account::AccountError;
 use dwell_xiaomi::XiaomiCloudConfig;
 use dwell_api::{
-    AccountBindingView, AccountSyncResult, BindAccountRequest, BindAccountResult, DeviceAddress,
-    OAuthCompleteRequest, OAuthStartRequest, OAuthStartView, PendingDevice,
+    AccountBindingView, AccountSyncResult, AttachDeviceRequest, BindAccountRequest,
+    BindAccountResult, DeviceAddress, OAuthCompleteRequest, OAuthStartRequest, OAuthStartView,
+    PendingDevice,
 };
 use dwell_core::app::AppError;
 use dwell_core::model::Eco;
@@ -1678,6 +1679,222 @@ pub fn spawn_renewal_scheduler(
 }
 
 /// 启动时恢复已绑定的适配器（在 `run_real` 中、`Hub::new` 之前调用）。
+/// 为绑定中的某台待接入设备补全局域网 IP，并立刻按最新配置启动（或替换）适配器。
+pub async fn attach_account_device(
+    hub: &Hub,
+    store: &Arc<Store>,
+    eco: &str,
+    req: AttachDeviceRequest,
+) -> Result<BindAccountResult, AppError> {
+    let eco = match eco.trim().to_ascii_lowercase().as_str() {
+        "gree" => "gree",
+        "midea" => "midea",
+        "xiaomi" | "mijia" => {
+            return Err(AppError::Invalid(
+                "小米米家设备由中枢网关自动发现，不需要手工填写设备 IP".into(),
+            ))
+        }
+        other => return Err(AppError::Invalid(format!("不支持的生态 `{other}`"))),
+    };
+    let mut stored = load_binding(store, eco)?
+        .ok_or_else(|| AppError::NotFound(format!("尚未绑定 {eco} 账号")))?;
+    let ip = req.ip.trim().to_string();
+    valid_ipv4(&ip)?;
+    let wanted = req.device_id.trim();
+    let target = stored
+        .devices
+        .iter_mut()
+        .find(|d| d.device_id == wanted || format!("{eco}:{}", d.device_id) == wanted)
+        .ok_or_else(|| AppError::NotFound(format!("云端设备清单里没有 {wanted}")))?;
+    if !target.has_key {
+        return Err(AppError::Invalid(
+            "这台设备没有云端下发的本地密钥，无法仅凭 IP 接入".into(),
+        ));
+    }
+    let port = req.port.or(target.port).or(Some(if eco == "gree" { 7000 } else { 6444 })).unwrap_or(7000);
+    // 先确认这个 IP 上确实有对应设备在响应，再改动绑定与适配器。
+    if eco == "gree" {
+        let probe = format!("{ip}:{port}");
+        let found = dwell_gree::scan(Duration::from_secs(3), Some(&probe)).await.map_err(|_| {
+            AppError::Invalid(format!("{ip} 上没有格力设备响应；请确认设备已开机、与中枢在同一局域网且 IP 正确（部分新固件只支持云控，无法本地接入）"))
+        })?;
+        let mac = dwell_gree::normalize_mac(&target.device_id);
+        if !found.iter().any(|d| d.mac == mac) {
+            let other = found.first().map(|d| d.name.as_str()).unwrap_or("其他设备");
+            return Err(AppError::Invalid(format!(
+                "{ip} 上响应的是{other}，与云端设备「{}」不匹配；请核对 IP 是否填错",
+                target.name
+            )));
+        }
+    } else {
+        match tokio::time::timeout(Duration::from_secs(3), tokio::net::TcpStream::connect((ip.as_str(), port))).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => {
+                return Err(AppError::Invalid(format!("无法连接 {ip}:{port}（{e}）；请确认设备与中枢在同一局域网且 IP 正确")));
+            }
+            Err(_) => {
+                return Err(AppError::Invalid(format!("连接 {ip}:{port} 超时；请确认设备已开机、与中枢在同一局域网且 IP 正确")));
+            }
+        }
+    }
+    target.ip = Some(ip);
+    target.port = Some(port);
+    for d in stored.devices.iter_mut() {
+        d.connected = false;
+    }
+
+    let hub_arc = hub
+        .arc()
+        .ok_or_else(|| AppError::Persist("中枢尚未启动适配器调度".into()))?;
+    let mut pending: Vec<PendingDevice> = Vec::new();
+
+    if eco == "gree" {
+        let mut configs: Vec<GreeDeviceConfig> = Vec::new();
+        for d in stored.devices.iter_mut() {
+            let Some(ip) = d.ip.clone() else {
+                pending.push(PendingDevice {
+                    device_id: format!("gree:{}", d.device_id),
+                    name: d.name.clone(),
+                    kind: d.kind.clone(),
+                    model: d.model.clone(),
+                    reason: "局域网未发现该设备，请填写 IP".into(),
+                });
+                continue;
+            };
+            let key = store
+                .get_secret(&format!("account:gree:key:{}", d.device_id))
+                .map_err(persist_err)?
+                .ok_or_else(|| AppError::Persist("缺少已保存的格力本地密钥".into()))?;
+            let encryption = match d.encryption.as_deref() {
+                Some("v2") => GreeEncryption::V2,
+                Some("v1") => GreeEncryption::V1,
+                _ => GreeEncryption::Auto,
+            };
+            configs.push(GreeDeviceConfig {
+                mac: d.device_id.clone(),
+                ip,
+                port: d.port.unwrap_or(7000),
+                name: Some(d.name.clone()),
+                key: Some(key),
+                encryption,
+                model: d.model.clone(),
+            });
+            d.connected = true;
+        }
+        if configs.is_empty() {
+            return Err(AppError::Invalid("还没有可接入的格力设备地址".into()));
+        }
+        let cfg = GreeConfig::new(configs).with_home_id(hub.home_id());
+        let adapter = GreeAdapter::connect(cfg).await.map_err(|e| {
+            for d in stored.devices.iter_mut() {
+                d.connected = false;
+            }
+            AppError::Invalid(format!("格力适配器连接失败：{e}"))
+        })?;
+        let managed = ManagedAdapter::new(Arc::new(adapter), |a| a.health());
+        if hub.has_eco(Eco::Gree) {
+            hub_arc.replace_adapter(managed).map_err(AppError::Invalid)?;
+        } else {
+            let shutdown = hub
+                .shutdown_token()
+                .ok_or_else(|| AppError::Persist("中枢尚未启动适配器调度".into()))?;
+            hub_arc.add_adapter(managed, shutdown).map_err(AppError::Invalid)?;
+        }
+    } else {
+        let mut configs: Vec<MideaDeviceConfig> = Vec::new();
+        for d in stored.devices.iter_mut() {
+            let kind = match d.kind.as_str() {
+                "ac" => MideaKind::Ac,
+                "water_heater" => MideaKind::ElectricWaterHeater,
+                "gas_water_heater" => MideaKind::GasWaterHeater,
+                _ => {
+                    pending.push(PendingDevice {
+                        device_id: d.device_id.clone(),
+                        name: d.name.clone(),
+                        kind: d.kind.clone(),
+                        model: d.model.clone(),
+                        reason: "该设备类型暂未支持本地控制".into(),
+                    });
+                    continue;
+                }
+            };
+            let Some(ip) = d.ip.clone() else {
+                pending.push(PendingDevice {
+                    device_id: d.device_id.clone(),
+                    name: d.name.clone(),
+                    kind: d.kind.clone(),
+                    model: d.model.clone(),
+                    reason: "局域网未发现该设备（请确认已通电并连接同一 Wi-Fi），可稍后重试或手工填写 IP".into(),
+                });
+                continue;
+            };
+            if !d.has_key {
+                continue;
+            }
+            let token = store
+                .get_secret(&format!("account:midea:token:{}", d.device_id))
+                .map_err(persist_err)?
+                .ok_or_else(|| AppError::Persist("缺少已保存的美的 token".into()))?;
+            let key = store
+                .get_secret(&format!("account:midea:key:{}", d.device_id))
+                .map_err(persist_err)?
+                .ok_or_else(|| AppError::Persist("缺少已保存的美的 key".into()))?;
+            configs.push(MideaDeviceConfig {
+                id: format!("midea:{}", d.device_id),
+                ip,
+                port: d.port.unwrap_or(6444),
+                token,
+                key,
+                kind,
+                name: Some(d.name.clone()),
+                model: d.model.clone(),
+            });
+            d.connected = true;
+        }
+        if configs.is_empty() {
+            return Err(AppError::Invalid("还没有可接入的美的设备地址".into()));
+        }
+        let cfg = MideaConfig::new(hub.home_id(), configs);
+        let adapter = MideaAdapter::connect(cfg).map_err(|e| {
+            for d in stored.devices.iter_mut() {
+                d.connected = false;
+            }
+            AppError::Invalid(format!("美的适配器连接失败：{e}"))
+        })?;
+        let managed = ManagedAdapter::new(Arc::new(adapter), |a| a.health());
+        if hub.has_eco(Eco::Midea) {
+            hub_arc.replace_adapter(managed).map_err(AppError::Invalid)?;
+        } else {
+            let shutdown = hub
+                .shutdown_token()
+                .ok_or_else(|| AppError::Persist("中枢尚未启动适配器调度".into()))?;
+            hub_arc.add_adapter(managed, shutdown).map_err(AppError::Invalid)?;
+        }
+    }
+
+    let added = stored.devices.iter().filter(|d| d.connected).count();
+    stored.status = if pending.is_empty() { "active".into() } else { "needs_setup".into() };
+    stored.note = if pending.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "已接入 {} 台设备；{} 台暂未就绪：{}",
+            added,
+            pending.len(),
+            pending.iter().map(|p| format!("{}（{}）", p.name, p.reason)).collect::<Vec<_>>().join("；")
+        ))
+    };
+    stored.renew_error = None;
+    save_binding(store, &stored)?;
+    info!(eco, device = %wanted, added, "已手工补全 IP 并接入账号设备");
+    Ok(BindAccountResult {
+        binding: view_of(&stored),
+        added_devices: added,
+        pending_devices: pending,
+        warnings: Vec::new(),
+    })
+}
+
 pub async fn restore_bound_adapters(store: &Arc<Store>, home_id: &str) -> Vec<ManagedAdapter> {
     let mut out = Vec::new();
 

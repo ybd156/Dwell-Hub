@@ -16,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::backend::{
-    BindAccountRequest, HubBackend, OAuthCompleteRequest, OAuthStartRequest,
+    AttachDeviceRequest, BindAccountRequest, HubBackend, OAuthCompleteRequest, OAuthStartRequest,
 };
 use crate::error::ErrorBody;
 use crate::metrics::ApiMetrics;
@@ -281,6 +281,18 @@ pub(crate) async fn sync_account(
     }
 }
 
+/// `POST /api/v1/accounts/{eco}/attach`：给待接入设备补局域网 IP 并立即接入。
+pub(crate) async fn attach_account_device(
+    State(state): State<AppState>,
+    Path(eco): Path<String>,
+    Json(req): Json<AttachDeviceRequest>,
+) -> Response {
+    match state.backend.attach_account_device(&eco, req).await {
+        Ok(result) => Json(result).into_response(),
+        Err(e) => app_error(e),
+    }
+}
+
 /// `POST /api/v1/accounts/xiaomi/oauth/start`：生成小米 OAuth 授权链接。
 pub(crate) async fn start_xiaomi_oauth(
     State(state): State<AppState>,
@@ -293,6 +305,19 @@ pub(crate) async fn start_xiaomi_oauth(
     match state.backend.start_account_oauth(req).await {
         Ok(view) => Json(view).into_response(),
         Err(e) => app_error(e),
+    }
+}
+
+/// `GET /api/v1/accounts/xiaomi/oauth/go`：每次打开都重新生成授权流程并跳转小米授权页。
+/// 这样浏览器里收藏/残留的旧授权链接不会带着过期 state 反复回调。
+pub(crate) async fn xiaomi_oauth_go(State(state): State<AppState>) -> Response {
+    let req = OAuthStartRequest {
+        region: Some("cn".into()),
+        ..Default::default()
+    };
+    match state.backend.start_account_oauth(req).await {
+        Ok(view) => axum::response::Redirect::to(&view.auth_url).into_response(),
+        Err(e) => callback_page(false, "无法发起小米授权", &app_error_message(e)),
     }
 }
 

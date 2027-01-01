@@ -171,6 +171,15 @@ pub struct BindAccountResult {
     pub warnings: Vec<String>,
 }
 
+/// 为已绑定账号下某台待接入设备补全局域网地址并立即接入（无需重新输入云账号密码）。
+#[derive(Debug, Clone, Deserialize)]
+pub struct AttachDeviceRequest {
+    pub device_id: String,
+    pub ip: String,
+    #[serde(default)]
+    pub port: Option<u16>,
+}
+
 /// Hub 后端抽象。
 ///
 /// 实现者需保证：
@@ -386,6 +395,17 @@ pub trait HubBackend: Send + Sync + 'static {
     async fn sync_account(&self, _eco: &str) -> Result<AccountSyncResult, AppError> {
         Err(AppError::Unsupported(
             "backend does not support cloud sync".into(),
+        ))
+    }
+
+    /// 为绑定下的待接入设备补全局域网 IP 并立即接入。
+    async fn attach_account_device(
+        &self,
+        _eco: &str,
+        _req: AttachDeviceRequest,
+    ) -> Result<BindAccountResult, AppError> {
+        Err(AppError::Unsupported(
+            "backend does not support attaching account devices".into(),
         ))
     }
 

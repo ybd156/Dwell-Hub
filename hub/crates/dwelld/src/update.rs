@@ -530,6 +530,7 @@ impl UpdateManager {
         {
             let mut g = self.inner.lock().unwrap();
             g.status.downloading = true;
+            g.status.stage = "downloading".into();
             g.status.last_error = None;
             g.status.downloaded_bytes = 0;
             g.status.total_bytes = 0;
@@ -568,6 +569,7 @@ impl UpdateManager {
             let mut g = self.inner.lock().unwrap();
             g.status.total_bytes = bytes.len() as u64;
             g.status.downloaded_bytes = bytes.len() as u64;
+            g.status.stage = "verifying".into();
         }
         // 下载并校验 SHA-256
         let mut sha_routes = vec![used];
@@ -600,6 +602,7 @@ impl UpdateManager {
             return Err(msg);
         }
         info!(version = %version, sha256 = %actual, "更新包下载并校验通过");
+        self.inner.lock().unwrap().status.stage = "extracting".into();
 
         // 解包到数据目录内的暂存区
         let staging = updates_dir.join(format!("staging-{version}"));
@@ -653,6 +656,7 @@ impl UpdateManager {
             self.set_error(msg.clone());
             return Err(msg);
         }
+        self.inner.lock().unwrap().status.stage = "installing".into();
 
         // 替换前端资源（先备后换，失败回滚）
         if new_www.is_dir() {
@@ -683,10 +687,12 @@ impl UpdateManager {
             return Err(msg);
         }
         info!(version = %version, exe = %current_exe.display(), "更新已安装，准备重启生效");
+        self.update_fnos_manifest(&version).await;
 
         let status = {
             let mut g = self.inner.lock().unwrap();
             g.status.downloading = false;
+            g.status.stage = "restarting".into();
             g.status.available = false;
             g.status.applied_version = Some(version.clone());
             g.status.restart_required = true;
@@ -754,10 +760,61 @@ impl UpdateManager {
     fn finish_download(&self, ok: bool, downloaded: u64, total: u64) {
         let mut g = self.inner.lock().unwrap();
         g.status.downloading = false;
+        if !ok {
+            g.status.stage.clear();
+        }
         g.status.downloaded_bytes = downloaded;
         g.status.total_bytes = total;
         if !ok {
             // 保留 last_error（由调用方随后写入）
+        }
+    }
+
+    /// fnOS 应用中心读取应用根目录的 `manifest` 里的 `version`。自更新替换二进制后同步改写它，
+    /// 否则应用中心仍显示安装时的旧版本（独立部署找不到 manifest 时静默跳过）。
+    async fn update_fnos_manifest(&self, display: &str) {
+        let Some(fnos_version) = fnos_manifest_version(display) else { return };
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        if let Ok(p) = std::env::var("DWELL_FNOS_MANIFEST") {
+            if !p.trim().is_empty() {
+                candidates.push(PathBuf::from(p));
+            }
+        }
+        if let Ok(dest) = std::env::var("TRIM_APPDEST") {
+            let dest = PathBuf::from(dest);
+            if let Some(app_root) = dest.parent() {
+                candidates.push(app_root.join("manifest"));
+            }
+            candidates.push(dest.join("manifest"));
+        }
+        candidates.push(PathBuf::from("/var/apps/dwellhub/manifest"));
+        for path in candidates {
+            let Ok(text) = tokio::fs::read_to_string(&path).await else { continue };
+            let mut changed = false;
+            let mut out = String::with_capacity(text.len() + 8);
+            for line in text.lines() {
+                let trimmed = line.trim_start();
+                if !changed && trimmed.starts_with("version") {
+                    if let Some(eq) = line.find('=') {
+                        out.push_str(&line[..=eq]);
+                        out.push(' ');
+                        out.push_str(&fnos_version);
+                        out.push('\n');
+                        changed = true;
+                        continue;
+                    }
+                }
+                out.push_str(line);
+                out.push('\n');
+            }
+            if !changed {
+                continue;
+            }
+            match tokio::fs::write(&path, out).await {
+                Ok(()) => info!(path = %path.display(), version = %fnos_version, "已同步 fnOS 应用版本号"),
+                Err(e) => warn!(path = %path.display(), error = %e, "同步 fnOS 应用版本号失败"),
+            }
+            return;
         }
     }
 
@@ -830,6 +887,24 @@ async fn replace_file(new_bin: &Path, target: &Path) -> Result<(), String> {
         return Err(e.to_string());
     }
     Ok(())
+}
+
+/// 把展示版本 `2027.01.01.9` 转成 fnOS manifest 的 `20270101.9`（8 位日期 + 当日序号）。
+fn fnos_manifest_version(display: &str) -> Option<String> {
+    let parts: Vec<&str> = display.split('.').collect();
+    if parts.len() != 4 || parts[0].len() != 4 {
+        return None;
+    }
+    if !parts.iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())) {
+        return None;
+    }
+    let month: u32 = parts[1].parse().ok()?;
+    let day: u32 = parts[2].parse().ok()?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let build: u64 = parts[3].parse().ok()?;
+    Some(format!("{}{:02}{:02}.{}", parts[0], month, day, build))
 }
 
 async fn replace_dir(new_dir: &Path, target: &Path, work: &Path) -> Result<(), String> {
@@ -916,11 +991,19 @@ fn html_to_text(html: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        check_routes, compare_versions, download_routes, route_by_id, UpdateManager,
+        check_routes, compare_versions, download_routes, fnos_manifest_version, route_by_id, UpdateManager,
         ROUTE_GH_PROXY_COM, ROUTE_GH_PROXY_NET, ROUTE_GH_PROXY_ORG, ROUTE_OFFICIAL,
     };
     use std::cmp::Ordering;
     use std::path::PathBuf;
+
+    #[test]
+    fn fnos_manifest_version_is_compact_date_and_daily_build() {
+        assert_eq!(fnos_manifest_version("2027.01.01.9").as_deref(), Some("20270101.9"));
+        assert_eq!(fnos_manifest_version("2027.12.31.12").as_deref(), Some("20271231.12"));
+        assert_eq!(fnos_manifest_version("2027.1.1"), None);
+        assert_eq!(fnos_manifest_version("v2027.01.01.9"), None);
+    }
 
     #[test]
     fn auto_check_prefers_mirrors_then_official() {

@@ -438,7 +438,7 @@
       return devNav(d)
         + '<div class="state-hero" style="--glow:' + (triggered ? '#FBEBD3' : '#E4EFE8') + ';--sc:' + (triggered ? '#C2781A' : '#1F5A43') + '"><div class="state-orb">' + ic(d.icon || 'shield-check') + '</div><div class="state-title">' + title + '</div><div class="state-desc">' + desc + '</div>'
         + '<div class="sh-pills" style="justify-content:center"><span class="pill ' + (d.offline ? '' : 'ok') + '">' + ic(d.offline ? 'wifi-off' : 'circle-check') + (d.offline ? '离线' : '在线') + '</span>' + (d.battery != null ? '<span class="pill">' + ic('battery-3') + '电量 ' + d.battery + '%</span>' : '') + '<span class="pill">' + ic('home-2') + r.name + '</span></div></div>'
-        + '<div class="tip-card">' + ic('info-circle') + '<span>真机模式只展示中枢实际上报的原始状态；该类型传感器的详细读数、历史曲线与自检信息尚未接入。</span></div>'
+        + '<div class="tip-card">' + ic('info-circle') + '<span>实时模式只展示中枢实际上报的原始状态；该类型传感器的详细读数、历史曲线与自检信息尚未接入。</span></div>'
         + infoCard([['所属房间', r.name], ['接入生态', brandRow(d)], ['设备型号', esc(d.model)], fwRow(d, '1.2.6')].concat(netRows(d)));
     }
     if (kind === 'th') {

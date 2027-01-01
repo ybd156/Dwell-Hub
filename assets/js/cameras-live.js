@@ -71,7 +71,7 @@
 
   function emptyHtml() {
     if (live().simulated) {
-      return '<div class="empty">' + ic('device-cctv') + '<b>模拟中枢不接入摄像头</b><span>用真机模式启动中枢后，可在这里添加 ONVIF / RTSP / GB28181 摄像头</span></div>';
+      return '<div class="empty">' + ic('device-cctv') + '<b>模拟中枢不接入摄像头</b><span>用实时模式启动中枢后，可在这里添加 ONVIF / RTSP / GB28181 摄像头</span></div>';
     }
     return '<div class="empty lcam-empty">' + ic('device-cctv') + '<b>尚未接入摄像头</b><span>支持 ONVIF、RTSP 直连与 GB/T 28181 国标设备</span>'
       + '<button class="btn soft lcam-empty-btn" data-act="lcam-add">' + ic('plus') + '添加摄像头</button></div>';

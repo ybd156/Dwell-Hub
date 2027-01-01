@@ -107,6 +107,9 @@ pub struct UpdateStatus {
     pub checked_at_ms: Option<i64>,
     /// 是否正在下载。
     pub downloading: bool,
+    /// 当前安装阶段：downloading / verifying / extracting / installing / restarting（空闲为空）。
+    #[serde(default)]
+    pub stage: String,
     /// 已下载字节数。
     pub downloaded_bytes: u64,
     /// 更新包总字节数（未知为 0）。
@@ -147,6 +150,7 @@ impl Default for UpdateStatus {
             published_at: None,
             checked_at_ms: None,
             downloading: false,
+            stage: String::new(),
             downloaded_bytes: 0,
             total_bytes: 0,
             last_error: None,

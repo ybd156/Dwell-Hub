@@ -83,6 +83,8 @@
 .ob-upd-btns .btn:disabled { opacity: .6; }
 .ob-bar { height: 5px; border-radius: 99px; background: rgba(255, 255, 255, .2); margin-top: 12px; overflow: hidden; }
 .ob-bar i { display: block; height: 100%; background: #FFE7B8; border-radius: 99px; transition: width .3s; }
+.ob-bar.indet i { width: 34%; animation: ob-slide 1.15s linear infinite; }
+@keyframes ob-slide { 0% { transform: translateX(-100%); } 100% { transform: translateX(300%); } }
 .ob-spin { width: 13px; height: 13px; border-radius: 50%; border: 2px solid rgba(255, 255, 255, .35); border-top-color: #FFF9EC; animation: ob-rot .8s linear infinite; display: inline-block; flex: none; }
 @keyframes ob-rot { to { transform: rotate(360deg); } }
 

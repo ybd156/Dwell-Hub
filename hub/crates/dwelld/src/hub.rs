@@ -77,6 +77,8 @@ pub struct Hub {
     dynamic_handles: std::sync::Mutex<Vec<JoinHandle<()>>>,
     /// 根取消令牌，供账号绑定后追加适配器时派生任务使用。
     shutdown: RwLock<Option<CancellationToken>>,
+    /// 每个生态当前适配器任务的取消令牌；替换适配器时只停掉旧任务。
+    adapter_tokens: std::sync::Mutex<HashMap<Eco, CancellationToken>>,
     /// 自身弱引用（`spawn_adapters` 时注入），供 `&self` 的 trait 方法追加适配器。
     self_ref: RwLock<Option<std::sync::Weak<Hub>>>,
     store: Option<Arc<Store>>,
@@ -171,6 +173,7 @@ impl Hub {
             routes: RwLock::new(routes),
             dynamic_handles: std::sync::Mutex::new(Vec::new()),
             shutdown: RwLock::new(None),
+            adapter_tokens: std::sync::Mutex::new(HashMap::new()),
             self_ref: RwLock::new(None),
             store,
             app: Mutex::new(app),
@@ -265,8 +268,10 @@ impl Hub {
     ) -> Vec<JoinHandle<()>> {
         let (tx, mut rx) = mpsc::channel::<AdapterEvent>(EVENT_BUFFER);
         let inner = adapter.adapter.clone();
-        let sd = shutdown;
         let eco = inner.eco();
+        // 每个适配器独立子令牌：账号补全 IP 后替换适配器时只取消旧的，不影响其它生态。
+        let sd = shutdown.child_token();
+        self.adapter_tokens.lock().unwrap().insert(eco, sd.clone());
         let run_handle = tokio::spawn(async move {
             if let Err(e) = inner.run(tx, sd.clone()).await {
                 if sd.is_cancelled() {
@@ -364,6 +369,33 @@ impl Hub {
                     eco.as_str()
                 ));
             }
+            let mut adapters = self.adapters.write().unwrap();
+            routes.insert(eco, adapters.len());
+            adapters.push(adapter.clone());
+        }
+        let handles = self.spawn_one(adapter, shutdown);
+        self.dynamic_handles.lock().unwrap().extend(handles);
+        Ok(())
+    }
+
+    /// 用新配置替换同一生态的适配器：取消旧任务、把路由指向新适配器并启动它。
+    /// 账号绑定补全 IP 后调用，无需重启中枢。
+    pub fn replace_adapter(
+        self: &Arc<Self>,
+        adapter: ManagedAdapter,
+    ) -> Result<(), String> {
+        let Some(shutdown) = self.shutdown_token() else {
+            return Err("hub not started".into());
+        };
+        let eco = adapter.adapter.eco();
+        let adapter = Arc::new(adapter);
+        if let Some(old) = self.adapter_tokens.lock().unwrap().remove(&eco) {
+            old.cancel();
+            // 给旧任务一点时间退出并释放到设备的连接。
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        }
+        {
+            let mut routes = self.routes.write().unwrap();
             let mut adapters = self.adapters.write().unwrap();
             routes.insert(eco, adapters.len());
             adapters.push(adapter.clone());
@@ -1392,6 +1424,23 @@ impl HubBackend for Hub {
             .ok_or_else(|| AppError::Unsupported("模拟模式不支持云端同步".into()))?;
         let mut result = crate::account::sync_binding(store, eco).await?;
         // 同步后按本地注册表校正“已接入”标记，和列表接口保持一致。
+        if let Ok(mut bindings) = self.account_bindings().await {
+            if let Some(v) = bindings.drain(..).find(|b| b.ecosystem == result.binding.ecosystem) {
+                result.binding = v;
+            }
+        }
+        Ok(result)
+    }
+
+    async fn attach_account_device(
+        &self,
+        eco: &str,
+        req: dwell_api::AttachDeviceRequest,
+    ) -> Result<BindAccountResult, AppError> {
+        let store = self
+            .store()
+            .ok_or_else(|| AppError::Unsupported("模拟模式不支持账号设备接入".into()))?;
+        let mut result = crate::account::attach_account_device(self, store, eco, req).await?;
         if let Ok(mut bindings) = self.account_bindings().await {
             if let Some(v) = bindings.drain(..).find(|b| b.ecosystem == result.binding.ecosystem) {
                 result.binding = v;

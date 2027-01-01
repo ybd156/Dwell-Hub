@@ -671,6 +671,17 @@
       return { ok: false, message: apiMessage(r) };
     }).catch(function (err) { return { ok: false, message: String((err && err.message) || err) }; });
   };
+  live.attachAccountDevice = function (eco, payload) {
+    if (live.mode !== 'live') return Promise.resolve({ ok: false, message: '未连接家庭中枢' });
+    return sendJSON('POST', '/api/v1/accounts/' + encodeURIComponent(eco) + '/attach', payload || {}, 45000).then(function (r) {
+      if (r.ok && r.body) {
+        refreshAccounts();
+        refreshAdapters().then(function () { setTimeout(refreshSnapshot, 800); });
+        return { ok: true, result: r.body };
+      }
+      return { ok: false, message: apiMessage(r) };
+    }).catch(function (err) { return { ok: false, message: String((err && err.message) || err) }; });
+  };
   /* ---------------- 摄像头（ONVIF / RTSP / GB28181） ---------------- */
   function refreshCameras() {
     if (live.auth && live.auth.can_admin === false) return Promise.resolve();

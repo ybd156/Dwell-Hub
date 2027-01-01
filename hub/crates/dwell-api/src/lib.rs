@@ -43,7 +43,7 @@ use tower_http::services::{ServeDir, ServeFile};
 
 pub use auth::{AccessBody, AccessView, AuthMe, Identity, MemberPolicy};
 pub use backend::{
-    AccountBindingView, AccountSyncResult, BindAccountRequest, BindAccountResult, CloudDeviceView, DeviceAddress, HubBackend,
+    AccountBindingView, AccountSyncResult, AttachDeviceRequest, BindAccountRequest, BindAccountResult, CloudDeviceView, DeviceAddress, HubBackend,
     OAuthCompleteRequest, OAuthStartRequest, OAuthStartView, PendingDevice,
 };
 pub use dwell_camera::{
@@ -197,7 +197,9 @@ fn build_router(
         .route("/accounts/bind", post(rest::bind_account))
         .route("/accounts/{eco}/renew", post(rest::renew_account))
         .route("/accounts/{eco}/sync", post(rest::sync_account))
+        .route("/accounts/{eco}/attach", post(rest::attach_account_device))
         .route("/accounts/xiaomi/oauth/start", post(rest::start_xiaomi_oauth))
+        .route("/accounts/xiaomi/oauth/go", get(rest::xiaomi_oauth_go))
         .route("/accounts/xiaomi/oauth/complete", post(rest::complete_xiaomi_oauth))
         .route("/accounts/xiaomi/oauth/callback", get(rest::xiaomi_oauth_callback))
         .route("/app", get(rest::get_app))

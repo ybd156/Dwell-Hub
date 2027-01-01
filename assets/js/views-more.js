@@ -311,9 +311,24 @@
           renewLine = '未开启自动续期';
         }
         var cds = a.cloud_devices || [];
+        var canAttachEco = a.ecosystem === 'gree' || a.ecosystem === 'midea';
         var cloudList = cds.length ? '<div class="cloud-dev-wrap"><div class="cloud-dev-head"><span>云端设备清单</span><small>' + cds.length + ' 台 · 本地已接入 ' + cds.filter(function (d) { return d.connected; }).length + ' 台</small></div>'
           + cds.map(function (d) {
-            return '<div class="cloud-dev-row"><div class="cloud-dev-main"><b>' + esc(d.name || d.device_id) + '</b><small>' + esc(d.model || d.kind || '') + (d.room_name ? ' · ' + esc(d.room_name) : '') + '</small></div><span class="cloud-dev-tag ' + (d.connected ? 'ok' : '') + '">' + (d.connected ? '本地已接入' : (d.has_key ? '有密钥 · 待接入' : '仅云端')) + '</span></div>';
+            var canAttach = !d.connected && d.has_key && canAttachEco;
+            var at = QJS.attach;
+            var editing = at && at.eco === a.ecosystem && at.deviceId === d.device_id;
+            var row = '<div class="cloud-dev-row"><div class="cloud-dev-main"><b>' + esc(d.name || d.device_id) + '</b><small>' + esc(d.model || d.kind || '') + (d.room_name ? ' · ' + esc(d.room_name) : '') + '</small></div><div class="cloud-dev-side"><span class="cloud-dev-tag ' + (d.connected ? 'ok' : '') + '">' + (d.connected ? '本地已接入' : (d.has_key ? '有密钥 · 待接入' : '仅云端')) + '</span>'
+              + (canAttach ? '<button class="cloud-dev-attach" data-act="attach-open" data-eco="' + esc(a.ecosystem) + '" data-device="' + esc(d.device_id) + '" data-name="' + esc(d.name || d.device_id) + '">' + (editing ? '重新填写' : '填写 IP 接入') + '</button>' : '')
+              + '</div></div>';
+            var form = '';
+            if (editing) {
+              form = '<div class="cloud-dev-form"><input type="text" inputmode="decimal" data-attach-ip value="' + esc(at.ip || '') + '" placeholder="设备局域网 IP，例如 192.168.1.50" aria-label="' + esc((d.name || d.device_id) + ' 的局域网 IP') + '">'
+                + '<button class="btn" data-act="attach-submit" data-eco="' + esc(a.ecosystem) + '" data-device="' + esc(d.device_id) + '"' + (at.busy ? ' disabled' : '') + '>' + (at.busy ? '正在接入…' : '接入') + '</button>'
+                + '<button class="btn soft" data-act="attach-cancel"' + (at.busy ? ' disabled' : '') + '>取消</button>'
+                + (at.error ? '<div class="bind-error" style="flex-basis:100%;margin:0">' + ic('alert-triangle') + '<span>' + esc(at.error) + '</span></div>' : '')
+                + '</div>';
+            }
+            return '<div class="cloud-dev-item">' + row + form + '</div>';
           }).join('') + '</div>' : '';
         return '<div class="account-row"><div class="m-avatar" style="--ab:' + cols[0] + ';--ac:' + cols[1] + '">' + (ecoChar[a.ecosystem] || '?') + '</div><div class="m-main"><div class="m-name">' + esc(a.account || '') + '<span class="me-tag ' + stCls + '">' + stLabel + '</span></div><div class="m-sub">' + esc(ecoName[a.ecosystem] || a.ecosystem) + ' · ' + (a.connected_devices || 0) + '/' + (a.devices || 0) + ' 台已连接 · ' + esc(a.region || '') + '</div>'
           + (a.note ? '<div class="m-sub">' + esc(a.note) + '</div>' : '')
@@ -433,7 +448,7 @@
     order.forEach(function (k) { if (st[k] && st[k].connected) connected++; total += QJ.ecoDeviceCount(k); });
     var liveAcc = (QJ.live && QJ.live.accounts && QJ.live.accounts.length) || 0;
     return '<div class="nav"><button class="nav-btn" data-back aria-label="返回">' + ic('arrow-left') + '</button><span class="nav-title">生态接入</span><span class="nav-right"><button class="nav-text" data-act="open-eco-sheet">+ 添加</button></span></div>'
-      + '<div class="eco-intro">' + ic('link') + '<div><b>' + (isLive ? '真实生态接入' : '一个 App，管好所有品牌') + '</b><span>' + (isLive ? '真机模式只列出已实现适配器的生态：小米米家、格力+、美的美居。绑定账号并连通后，真实设备才会显示为已连接。' : '栖居把不同生态的设备映射成统一的物模型：米家的灯、美的的空调、涂鸦的传感器，可以用同一套场景和自动化联动。') + '</span></div></div>'
+      + '<div class="eco-intro">' + ic('link') + '<div><b>' + (isLive ? '真实生态接入' : '一个 App，管好所有品牌') + '</b><span>' + (isLive ? '实时模式只列出已实现适配器的生态：小米米家、格力+、美的美居。绑定账号并连通后，真实设备才会显示为已连接。' : '栖居把不同生态的设备映射成统一的物模型：米家的灯、美的的空调、涂鸦的传感器，可以用同一套场景和自动化联动。') + '</span></div></div>'
       + '<div class="eco-stats"><div class="eco-stat"><b>' + connected + '</b><span>' + (isLive ? '已连通生态' : '已接入生态') + '</span></div><div class="eco-stat"><b>' + total + '</b><span>纳管设备</span></div><div class="eco-stat"><b>' + (isLive ? liveAcc : 3) + '</b><span>' + (isLive ? '已绑定账号' : '本地直连') + '</span></div></div>'
       + '<div class="eco-list">' + order.map(function (k) {
         var e = isLive ? liveDefs[k] : QJ.eco(k), s = st[k] || { connected: false, lastSync: '' }, n = QJ.ecoDeviceCount(k);
@@ -446,7 +461,7 @@
   };
 
   /* ================================================================ 添加设备（仅真实账号接入） */
-  /* 真机模式：不模拟扫描/配网，只展示真实账号绑定与中枢连通状态。 */
+  /* 实时模式：不模拟扫描/配网，只展示真实账号绑定与中枢连通状态。 */
   function addLive() {
     var live = QJ.live || {}, accounts = live.accounts || [], adapters = live.adapters || [];
     var defs = [
@@ -464,7 +479,7 @@
       return '<div class="account-row"><div class="m-avatar" style="--ab:#EFE9DD;--ac:' + d.color + '">' + d.short + '</div><div class="m-main"><div class="m-name">' + d.name + '<span class="me-tag ' + (online ? 'ok' : '') + '">' + status + '</span></div><div class="m-sub">' + sub + '</div></div><button class="eco-connect" data-act="add-eco" data-eco="' + d.key + '">' + (acc ? '管理' : '去绑定') + '</button></div>';
     }).join('');
     return '<div class="nav"><button class="nav-btn" data-back aria-label="返回">' + ic('arrow-left') + '</button><span class="nav-title">添加设备</span><span class="nav-right"></span></div>'
-      + '<div class="add-hero"><div class="radar-ic">' + ic('link') + '</div><div><b>通过生态账号接入真机</b><span>真机模式不提供虚拟配网。请先在官方 App 里把设备连上 Wi-Fi，再绑定对应生态账号，设备会由家庭中枢同步到这里。</span></div></div>'
+      + '<div class="add-hero"><div class="radar-ic">' + ic('link') + '</div><div><b>通过生态账号接入真机</b><span>实时模式不提供虚拟配网。请先在官方 App 里把设备连上 Wi-Fi，再绑定对应生态账号，设备会由家庭中枢同步到这里。</span></div></div>'
       + '<div class="add-sec">支持的生态平台<small>真实账号 · 当前已同步 ' + ((QJ.store.devices || []).length) + ' 台设备</small></div>'
       + '<div class="card list">' + rows + '</div>'
       + '<div class="add-note">' + ic('info-circle') + '<span>目前真机接入只支持小米米家、格力+、美的美居；其他生态暂未实现真实适配器，不会显示在这里。</span></div>';

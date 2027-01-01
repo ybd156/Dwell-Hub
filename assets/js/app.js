@@ -113,7 +113,7 @@
         { key: 'gree', name: '格力+', short: '格', color: '#1E88C7', sub: '格力+ 账号登录 · 局域网控制' },
         { key: 'midea', name: '美的美居', short: '美', color: '#2E7BF6', sub: '美的美居账号登录 · 局域网控制' }
       ];
-      return '<h3>绑定生态账号</h3><p class="sheet-sub">真机模式只列出已接入的真实生态，绑定后由家庭中枢同步设备。</p>'
+      return '<h3>绑定生态账号</h3><p class="sheet-sub">实时模式只列出已接入的真实生态，绑定后由家庭中枢同步设备。</p>'
         + liveDefs.map(function (d) {
           return '<button class="sheet-opt" data-act="eco-pick" data-eco="' + d.key + '"><div class="eco-logo" style="--ec:' + d.color + '">' + d.short + '</div><div><b>' + d.name + '</b><span>' + d.sub + '</span></div>' + QJ.ic('chev') + '</button>';
         }).join('');
@@ -136,7 +136,7 @@
       + row('消息推送', 'notify') + row('夜间免打扰（22:00–07:00）', 'dnd')
       + '<div class="sheet-row"><span>数据同步</span><span style="' + val + '">' + (QJ.live && QJ.live.mode === 'live' ? 'WebSocket 实时推送' : '每 5 秒 · 已开启') + '</span></div>'
       + '<div class="sheet-row"><span>外观</span><span style="' + val + '">暖白 · 跟随系统</span></div>'
-      + '<div class="sheet-row"><span>版本</span><span style="' + val + '">' + (liveNow() ? '栖居 v' + (QJ.live.version || '0.1.0') + ' · 真机模式' : '栖居 v2.4.0 (2412) · 演示模式') + '</span></div>'
+      + '<div class="sheet-row"><span>版本</span><span style="' + val + '">' + (liveNow() ? '栖居 v' + (QJ.live.version || '0.1.0') : '栖居 v2.4.0 (2412) · 演示模式') + '</span></div>'
       + '<button class="btn soft" style="margin-top:14px" data-act="close-sheet">完成</button>';
   }
   function inviteSheet() {
@@ -464,7 +464,7 @@
         + '<div><b>' + attr(r.name) + '</b><span>' + (r.name === curName ? '当前房间' : '设为所属房间') + '</span></div>'
         + (r.name === curName ? QJ.ic('circle-check', 'chev') : QJ.ic('chevron-right', 'chev')) + '</button>';
     }).join('');
-    return '<h3>修改所属房间</h3><p class="sheet-sub">为「' + attr(d.name) + '」选择房间。真机模式下选择会保存在家庭中枢，并覆盖云端返回的房间。</p>' + opts;
+    return '<h3>修改所属房间</h3><p class="sheet-sub">为「' + attr(d.name) + '」选择房间。实时模式下选择会保存在家庭中枢，并覆盖云端返回的房间。</p>' + opts;
   }
 
   /* ---------------- 交互动作 ---------------- */
@@ -562,7 +562,7 @@
       case 'open-settings': openSheet(settingsSheet(), 'settings'); break;
       case 'invite': openSheet(inviteSheet(), 'invite'); break;
       case 'copy-code': {
-        if (liveNow()) { toast('真机模式尚未接入家庭成员邀请'); break; }
+        if (liveNow()) { toast('实时模式尚未接入家庭成员邀请'); break; }
         var code = 'QJ-7K2M-9F3A';
         if (navigator.clipboard && navigator.clipboard.writeText) {
           navigator.clipboard.writeText(code).then(function () { toast('邀请码已复制'); }, function () { toast('邀请码：' + code); });
@@ -608,6 +608,46 @@
             toast('刷新失败：' + ((res && res.message) || '未知错误'), true);
           }
           if (current.name === 'accounts') paint(true);
+        });
+        break;
+      }
+      case 'attach-open': {
+        QJS.attach = {
+          eco: el.getAttribute('data-eco') || '',
+          deviceId: el.getAttribute('data-device') || '',
+          name: el.getAttribute('data-name') || '',
+          ip: '', busy: false, error: ''
+        };
+        paint(true);
+        var ai = view.querySelector('[data-attach-ip]');
+        if (ai) ai.focus();
+        break;
+      }
+      case 'attach-cancel': {
+        if (QJS.attach && QJS.attach.busy) break;
+        QJS.attach = null;
+        paint(true);
+        break;
+      }
+      case 'attach-submit': {
+        var at = QJS.attach;
+        if (!at || at.busy) break;
+        var aip = String(at.ip || '').trim();
+        if (!aip) { at.error = '请填写设备的局域网 IP'; paint(true); break; }
+        at.busy = true; at.error = '';
+        paint(true);
+        QJ.live.attachAccountDevice(at.eco, { device_id: at.deviceId, ip: aip }).then(function (res) {
+          at.busy = false;
+          if (res && res.ok) {
+            var out = res.result || {};
+            QJS.attach = null;
+            toast('已接入 · 正在连接设备');
+            setTimeout(function () { if (current.name === 'accounts') paint(true); }, 1800);
+          } else {
+            at.error = (res && res.message) || '接入失败';
+            toast('接入失败：' + at.error, true);
+            if (current.name === 'accounts') paint(true);
+          }
         });
         break;
       }
@@ -1133,6 +1173,8 @@
       if (c) c.classList.toggle('show', !!t.value);
     } else if (t.id === 'add-name' && QJS.addFlow) {
       QJS.addFlow.name = t.value;
+    } else if (QJS.attach && t.getAttribute && t.hasAttribute('data-attach-ip')) {
+      QJS.attach.ip = t.value;
     } else if (QJS.bind && t.getAttribute) {
       var bf = t.getAttribute('data-bind-field'), bi = t.getAttribute('data-bind-ip');
       if (bf) QJS.bind[bf] = t.type === 'checkbox' ? t.checked : t.value;
