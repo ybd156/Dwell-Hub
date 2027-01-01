@@ -130,9 +130,9 @@ cd hub && ./target/release/dwelld --config hub.json
 
 ### 飞牛 OS 安装与版本发布
 
-- **应用包**：`scripts/build-fnos.sh` 用官方 `fnpack` 构建标准 `dist/dwellhub_<版本>_x86.fpk`（外层含 `app.tgz`、`cmd/`、`config/`、`wizard/`、`manifest`）。包内 `dwelld` 以 **x86_64-unknown-linux-musl 静态链接**（`static-pie`，不依赖目标机 glibc 版本，构建需要 `musl-gcc` 与对应 Rust 标准库，可用 `DWELL_MUSL_CC` 指定编译器）；构建脚本优先用 `DWELL_FNPACK` 或 PATH 中的 `fnpack`，都没有时自动下载并校验 fnpack 1.3.3。fnOS 应用中心版本为 `YYYYMMDD.当日第几次修改`（本版 `20270102.2`）：官方 fnpack 1.3.3 只接受三段整数，构建时先写入占位版本，打包后回填外层 manifest；应用内展示版本为四位 `2027.01.02.2`。安装后由 `cmd/main` 守护 `dwelld`，数据位于应用数据目录（`TRIM_PKGVAR`）；卸载时由飞牛应用中心移除应用数据目录；包内卸载脚本只停服务与清理 PID/socket 等运行期文件，不会删除数据库与密钥（避免升级时被旧包卸载脚本清空）。
+- **应用包**：`scripts/build-fnos.sh` 用官方 `fnpack` 构建标准 `dist/dwellhub_<版本>_x86.fpk`（外层含 `app.tgz`、`cmd/`、`config/`、`wizard/`、`manifest`）。包内 `dwelld` 以 **x86_64-unknown-linux-musl 静态链接**（`static-pie`，不依赖目标机 glibc 版本，构建需要 `musl-gcc` 与对应 Rust 标准库，可用 `DWELL_MUSL_CC` 指定编译器）；构建脚本优先用 `DWELL_FNPACK` 或 PATH 中的 `fnpack`，都没有时自动下载并校验 fnpack 1.3.3。fnOS 应用中心版本为 `YYYYMMDD.当日第几次修改`（本版 `20270102.3`）：官方 fnpack 1.3.3 只接受三段整数，构建时先写入占位版本，打包后回填外层 manifest；应用内展示版本为四位 `2027.01.02.3`。安装后由 `cmd/main` 守护 `dwelld`，数据位于应用数据目录（`TRIM_PKGVAR`）；卸载时由飞牛应用中心移除应用数据目录；包内卸载脚本只停服务与清理 PID/socket 等运行期文件，不会删除数据库与密钥（避免升级时被旧包卸载脚本清空）。
 - **飞牛账号认证**：应用声明 `gatewayPrefix=/app/dwellhub`、`gatewaySocket=app.sock`、`allUsers=true`，由飞牛统一网关校验登录态并注入 `X-Trim-*` 身份头，应用不保存飞牛密码、也不提供独立注册登录。管理员在页面「家庭管理 → 飞牛成员权限」或 `PUT /api/v1/access` 设置普通成员策略；默认只读。只有显式设置 `DWELL_FNOS_BIND` 时才改回 TCP 监听。
-- **版本号**：`年份.月份.日.第几次修改`，如 `2027.01.02.2`。Cargo 写作 `2027.1.2+2`，`dwelld --version`、`/api/v1/health` 与页面展示统一为四位格式。
+- **版本号**：`年份.月份.日.第几次修改`，如 `2027.01.02.3`。Cargo 写作 `2027.1.2+3`，`dwelld --version`、`/api/v1/health` 与页面展示统一为四位格式。
 - **发布**：先在 `CHANGELOG.md` 顶部写 `## [新版本号] - 日期` 说明，改 `hub/Cargo.toml` 的 workspace 版本，提交后执行 `GITHUB_TOKEN=… scripts/release.sh`。脚本会上传 `dwell-hub-<版本>-linux-x86_64.tar.gz`、`.sha256`、`.fpk`、`.sha256`，把 CHANGELOG 小节作为 Release 说明；新版本上传成功后会删除同一天更早的 Release 与 `v*` 标签（同一天多次发布只保留最新一次），不同天的历史版本继续保留。
 - **自动更新**：默认开启，启动 20 秒后首次检查、此后每 6 小时一次；发现新版本自动下载、校验 SHA-256、替换二进制与前端资源并重启（飞牛包内以退出码 75 通知守护进程拉起）。GitHub API 匿名限流时回退到 `releases/latest` 跳转与原始 `CHANGELOG.md`。
 

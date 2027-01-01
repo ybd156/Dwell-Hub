@@ -529,7 +529,7 @@ impl UpdateManager {
     }
 
     /// 下载、校验并替换程序与前端资源；随后安排重启。
-    pub async fn apply(&self) -> Result<UpdateStatus, String> {
+    pub async fn apply(self: &Arc<Self>) -> Result<UpdateStatus, String> {
         let _guard = self.apply_lock.lock().await;
         {
             let g = self.inner.lock().unwrap();
@@ -708,7 +708,12 @@ impl UpdateManager {
                 g.status.clone()
             };
             // 文件已确认替换为新版本；如果应用中心没有结束旧进程，这里拉起新程序接管。
-            self.schedule_restart(exe);
+            if let Err(e) = self.schedule_restart(exe) {
+                let msg = format!("飞牛应用中心已安装新版本，但自动重启失败：{e}");
+                self.finish_download(false, 0, 0);
+                self.set_error(msg.clone());
+                return Err(msg);
+            }
             return Ok(status);
         }
         self.inner.lock().unwrap().status.stage = "extracting".into();
@@ -810,7 +815,12 @@ impl UpdateManager {
         };
         // 注意：替换后 /proc/self/exe 会指向被改名的 dwelld.old（旧程序），
         // 必须把替换前记录的目标路径传下去，独立运行时才能拉起新程序。
-        self.schedule_restart(current_exe);
+        if let Err(e) = self.schedule_restart(current_exe) {
+            let msg = format!("新版本已安装，但自动重启失败：{e}");
+            self.finish_download(false, 0, 0);
+            self.set_error(msg.clone());
+            return Err(msg);
+        }
         Ok(status)
     }
 
@@ -922,10 +932,18 @@ impl UpdateManager {
         }
     }
 
-    fn schedule_restart(&self, exe: std::path::PathBuf) {
+    fn schedule_restart(self: &Arc<Self>, exe: std::path::PathBuf) -> Result<(), String> {
         if self.restarting.swap(true, Ordering::SeqCst) {
-            return;
+            return Ok(());
         }
+        // Linux 上可执行文件被应用中心替换（unlink 后重建）后，/proc/self/exe 会带 " (deleted)" 后缀。
+        // 必须去掉后缀，否则新进程会去启动一个不存在的路径，旧进程继续活着并反复触发自动更新。
+        let exe = sanitize_exe_path(exe);
+        if !exe.is_file() {
+            self.restarting.store(false, Ordering::SeqCst);
+            return Err(format!("找不到可执行文件 {}", exe.display()));
+        }
+        let me = Arc::clone(self);
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(1500)).await;
             if std::env::var("DWELL_SUPERVISED").ok().as_deref() == Some("1") {
@@ -945,14 +963,29 @@ impl UpdateManager {
                     info!(pid = child.id(), exe = %exe.display(), "更新完成，已拉起新进程并退出旧进程");
                     std::process::exit(0);
                 }
-                Err(e) => warn!(error = %e, exe = %exe.display(), "拉起新进程失败，请手动重启 dwelld"),
+                Err(e) => {
+                    warn!(error = %e, exe = %exe.display(), "拉起新进程失败，请手动重启 dwelld");
+                    me.restarting.store(false, Ordering::SeqCst);
+                    let msg = format!("新版本已安装，但自动重启失败：{e}；请手动重启应用");
+                    let mut g = me.inner.lock().unwrap();
+                    g.status.stage.clear();
+                    g.status.last_error = Some(msg);
+                }
             }
         });
+        Ok(())
     }
 }
 
 /// 调用飞牛官方 `appcenter-cli install-fpk <路径>` 安装或升级应用包。
 const FNOS_INSTALL_WAIT_SECS: u64 = 180;
+
+/// 去掉 Linux `/proc/self/exe` 在可执行文件被替换后附加的 ` (deleted)` 后缀。
+fn sanitize_exe_path(exe: PathBuf) -> PathBuf {
+    let raw = exe.to_string_lossy();
+    let cleaned = raw.strip_suffix(" (deleted)").unwrap_or(&raw);
+    PathBuf::from(cleaned)
+}
 
 /// 注意：不能用 `Command::output()`。应用中心命令可能派生后台子进程并继承标准输出/错误管道，
 /// `output()` 会一直等到管道 EOF，表现为界面永远停在“正在交给飞牛应用中心安装新版本”。
@@ -1243,11 +1276,23 @@ fn html_to_text(html: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        check_routes, compare_versions, download_routes, fnos_manifest_version, route_by_id, UpdateManager,
-        ROUTE_GH_PROXY_COM, ROUTE_GH_PROXY_NET, ROUTE_GH_PROXY_ORG, ROUTE_OFFICIAL,
+        check_routes, compare_versions, download_routes, fnos_manifest_version, route_by_id, sanitize_exe_path,
+        UpdateManager, ROUTE_GH_PROXY_COM, ROUTE_GH_PROXY_NET, ROUTE_GH_PROXY_ORG, ROUTE_OFFICIAL,
     };
     use std::cmp::Ordering;
     use std::path::PathBuf;
+
+    #[test]
+    fn deleted_exe_suffix_is_removed() {
+        assert_eq!(
+            sanitize_exe_path(PathBuf::from("/var/apps/dwellhub/target/dwelld (deleted)")),
+            PathBuf::from("/var/apps/dwellhub/target/dwelld")
+        );
+        assert_eq!(
+            sanitize_exe_path(PathBuf::from("/tmp/fnos-sim/app/bin/dwelld")),
+            PathBuf::from("/tmp/fnos-sim/app/bin/dwelld")
+        );
+    }
 
     #[test]
     fn fnos_manifest_version_is_compact_date_and_daily_build() {
