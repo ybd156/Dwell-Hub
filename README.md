@@ -130,7 +130,7 @@ cd hub && ./target/release/dwelld --config hub.json
 
 ### 飞牛 OS 安装与版本发布
 
-- **应用包**：`scripts/build-fnos.sh` 用官方 `fnpack` 构建标准 `dist/dwellhub_<版本>_x86.fpk`（外层含 `app.tgz`、`cmd/`、`config/`、`wizard/`、`manifest`）。构建脚本优先用 `DWELL_FNPACK` 或 PATH 中的 `fnpack`，都没有时自动下载并校验 fnpack 1.3.3。manifest 版本为三段整数（年份.月份.第几次修改，如 `2027.1.2`），应用内展示版本仍为四位 `2027.01.01.2`。安装后由 `cmd/main` 守护 `dwelld`，数据位于应用数据目录（`TRIM_PKGVAR`），卸载默认保留数据。
+- **应用包**：`scripts/build-fnos.sh` 用官方 `fnpack` 构建标准 `dist/dwellhub_<版本>_x86.fpk`（外层含 `app.tgz`、`cmd/`、`config/`、`wizard/`、`manifest`）。包内 `dwelld` 以 **x86_64-unknown-linux-musl 静态链接**（`static-pie`，不依赖目标机 glibc 版本，构建需要 `musl-gcc` 与对应 Rust 标准库，可用 `DWELL_MUSL_CC` 指定编译器）；构建脚本优先用 `DWELL_FNPACK` 或 PATH 中的 `fnpack`，都没有时自动下载并校验 fnpack 1.3.3。manifest 版本为三段整数（年份.月份.第几次修改，如 `2027.1.2`），应用内展示版本仍为四位 `2027.01.01.2`。安装后由 `cmd/main` 守护 `dwelld`，数据位于应用数据目录（`TRIM_PKGVAR`），卸载默认保留数据。
 - **飞牛账号认证**：应用声明 `gatewayPrefix=/app/dwellhub`、`gatewaySocket=app.sock`、`allUsers=true`，由飞牛统一网关校验登录态并注入 `X-Trim-*` 身份头，应用不保存飞牛密码、也不提供独立注册登录。管理员在页面「家庭管理 → 飞牛成员权限」或 `PUT /api/v1/access` 设置普通成员策略；默认只读。只有显式设置 `DWELL_FNOS_BIND` 时才改回 TCP 监听。
 - **版本号**：`年份.月份.日.第几次修改`，如 `2027.01.01.2`。Cargo 写作 `2027.1.1+2`，`dwelld --version`、`/api/v1/health` 与页面展示统一为四位格式。
 - **发布**：先在 `CHANGELOG.md` 顶部写 `## [新版本号] - 日期` 说明，改 `hub/Cargo.toml` 的 workspace 版本，提交后执行 `GITHUB_TOKEN=… scripts/release.sh`。脚本会上传 `dwell-hub-<版本>-linux-x86_64.tar.gz`、`.sha256`、`.fpk`、`.sha256`，并把 CHANGELOG 小节作为 Release 说明。

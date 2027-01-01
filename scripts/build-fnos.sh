@@ -22,12 +22,29 @@ DISPLAY="$(printf '%04d.%02d.%02d.%d' "$Y" "$M" "$D" "$B")"
 FNPKG_VERSION="$((10#$Y)).$((10#$M)).$((10#$B))"
 echo "==> 版本 v$DISPLAY（fnOS manifest $FNPKG_VERSION）"
 
-if [ "$SKIP_CARGO" = "0" ]; then
-  echo "==> cargo build --release -p dwelld --offline"
-  (cd hub && cargo build --release -p dwelld --offline)
+MUSL_TARGET="x86_64-unknown-linux-musl"
+MUSL_CC="${DWELL_MUSL_CC:-$ROOT/.toolchain/musl/usr/bin/musl-gcc}"
+if [ ! -x "$MUSL_CC" ]; then
+  MUSL_CC="$(command -v musl-gcc || true)"
 fi
-BIN="$ROOT/hub/target/release/dwelld"
-[ -x "$BIN" ] || { echo "缺少 $BIN，请先 cargo build --release -p dwelld" >&2; exit 1; }
+if [ -z "$MUSL_CC" ] || [ ! -x "$MUSL_CC" ]; then
+  echo "缺少 musl-gcc：飞牛系统不保证有构建机这么新的 glibc，dwelld 必须静态链接 musl。请安装 musl-tools，或用 DWELL_MUSL_CC 指定 musl-gcc。" >&2
+  exit 1
+fi
+if [ ! -d "$(rustc --print target-libdir --target "$MUSL_TARGET")" ]; then
+  echo "缺少 Rust 目标 $MUSL_TARGET 的标准库（rustup target add $MUSL_TARGET）。" >&2
+  exit 1
+fi
+if [ "$SKIP_CARGO" = "0" ]; then
+  echo "==> cargo build --release -p dwelld --target $MUSL_TARGET --offline（静态 musl）"
+  (cd hub && CC_x86_64_unknown_linux_musl="$MUSL_CC" \
+    CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER="$MUSL_CC" \
+    AR_x86_64_unknown_linux_musl="$(command -v ar)" \
+    cargo build --release -p dwelld --target "$MUSL_TARGET" --offline)
+fi
+BIN="$ROOT/hub/target/$MUSL_TARGET/release/dwelld"
+[ -x "$BIN" ] || { echo "缺少 $BIN，请先构建静态 musl 版 dwelld" >&2; exit 1; }
+file "$BIN" | grep -qE 'statically linked|static-pie linked' || { echo "$BIN 不是静态链接二进制，不能打进 fnOS 安装包" >&2; exit 1; }
 BUILT="$("$BIN" --version | awk '{print $2}')"
 [ "$BUILT" = "$DISPLAY" ] || { echo "二进制版本 $BUILT 与 Cargo 版本 $DISPLAY 不一致" >&2; exit 1; }
 
