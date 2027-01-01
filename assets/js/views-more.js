@@ -250,7 +250,7 @@
     var au = (QJ.live && QJ.live.auth) || null;
     var meName = au ? au.username : '本机管理员';
     var meRole = au
-      ? (au.is_admin ? (au.source === 'fnos' ? '飞牛管理员 · 全部设备与设置权限' : '本机管理员 · 全部设备与设置权限')
+      ? (au.is_admin ? (au.source === 'fnos' ? '飞牛管理员 · 全部设备与设置权限' : '独立模式 · 全部权限')
         : '飞牛成员 · ' + (({ denied: '禁止访问', readonly: '只读', control: '可控制设备' })[au.member_policy] || '只读'))
       : '本机管理员 · 全部设备与设置权限';
     var meChar = meName.slice(0, 1) || '管';
@@ -379,7 +379,7 @@
     var meRole = au && !au.is_admin ? '飞牛成员' : '管理员';
     var meSub = au && !au.is_admin
       ? '飞牛账号 · ' + (pol === 'denied' ? '禁止访问' : '普通成员（' + polLabel + '）')
-      : (isFnos ? '飞牛管理员 · 全部设备与设置权限' : '本机账户 · 全部设备与设置权限');
+      : (isFnos ? '飞牛管理员 · 全部设备与设置权限' : '独立 TCP 模式 · 全部设备与设置权限');
     var members = [
       { name: meName, role: meRole, cls: au && !au.is_admin ? 'member' : 'admin', sub: meSub, init: meName.slice(0, 1) || '家', ab: '#DDEBE2', ac: '#1F5A43', me: true }
     ];

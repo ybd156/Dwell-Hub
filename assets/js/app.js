@@ -1127,7 +1127,7 @@
     var avatarChar = homeTitle.slice(0, 1) || '家';
     var au = live ? QJ.live.auth : null;
     var userName = live ? (au ? au.username : '本机管理员') : '未连接';
-    var userRole = live ? (au ? (au.is_admin ? (au.source === 'fnos' ? '飞牛管理员' : '本机管理员') : '飞牛成员 · ' + policyLabel(au.member_policy)) : '本机账户') : '—';
+    var userRole = live ? (au ? (au.is_admin ? (au.source === 'fnos' ? '飞牛管理员' : '独立模式 · 全部权限') : '飞牛成员 · ' + policyLabel(au.member_policy)) : '本机账户') : '—';
     sidebar.innerHTML = ''
       + '<div class="sb-brand"><span class="sb-logo">' + ic('leaf') + '</span><span class="sb-brand-text"><b>栖居</b><em>Dwell-Hub · 全屋智能</em></span></div>'
       + '<button class="sb-home" data-go="#/family" aria-label="' + QJ.esc(homeTitle) + '"><span class="sb-home-ic">' + ic('home-2') + '</span><span class="sb-home-text"><b>' + QJ.esc(homeTitle) + '</b><small><i style="background:' + L.dot + '"></i>' + L.label + '</small></span></button>'
