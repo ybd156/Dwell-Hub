@@ -515,6 +515,16 @@ async fn main() -> anyhow::Result<()> {
         eprintln!("请指定 --sim（模拟家居）或 --config <file.json>（真机模式）。\n\n{HELP}");
         std::process::exit(2);
     }
+    // 自更新重启：旧进程刚拉起新进程就会退出，这里稍等片刻再绑定端口，
+    // 避免旧进程尚未释放监听套接字导致 "Address in use"。
+    if let Ok(raw) = std::env::var("DWELL_RESTART_GRACE_MS") {
+        if let Ok(ms) = raw.trim().parse::<u64>() {
+            let ms = ms.min(5_000);
+            if ms > 0 {
+                tokio::time::sleep(Duration::from_millis(ms)).await;
+            }
+        }
+    }
     let result = if args.sim {
         run_sim(&args).await
     } else {

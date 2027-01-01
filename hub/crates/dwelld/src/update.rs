@@ -774,7 +774,12 @@ impl UpdateManager {
             // exe 是替换前记录的目标程序路径（新程序已写到这里）；
             // 不要用 current_exe()：旧进程的可执行文件已被改名为 .old，会重新拉起旧版本。
             let args: Vec<String> = std::env::args().skip(1).collect();
-            match std::process::Command::new(&exe).args(&args).spawn() {
+            // 新进程先等旧进程退出并释放监听端口，避免 "Address in use" 后退出。
+            match std::process::Command::new(&exe)
+                .args(&args)
+                .env("DWELL_RESTART_GRACE_MS", "1200")
+                .spawn()
+            {
                 Ok(child) => {
                     info!(pid = child.id(), exe = %exe.display(), "更新完成，已拉起新进程并退出旧进程");
                     std::process::exit(0);
