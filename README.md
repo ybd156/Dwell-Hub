@@ -130,7 +130,7 @@ cd hub && ./target/release/dwelld --config hub.json
 
 ### 飞牛 OS 安装与版本发布
 
-- **应用包**：`scripts/build-fnos.sh` 构建 `dist/dwellhub_<版本>_x86.fpk`（`fnpack` 存在时用其打包，否则为同布局的 tar.gz 归档）。安装后由 `cmd/main` 守护 `dwelld`，数据位于应用数据目录（`TRIM_PKGVAR`），卸载默认保留数据。
+- **应用包**：`scripts/build-fnos.sh` 用官方 `fnpack` 构建标准 `dist/dwellhub_<版本>_x86.fpk`（外层含 `app.tgz`、`cmd/`、`config/`、`wizard/`、`manifest`）。构建脚本优先用 `DWELL_FNPACK` 或 PATH 中的 `fnpack`，都没有时自动下载并校验 fnpack 1.3.3。manifest 版本为三段整数（年份.月份.第几次修改，如 `2027.1.2`），应用内展示版本仍为四位 `2027.01.01.2`。安装后由 `cmd/main` 守护 `dwelld`，数据位于应用数据目录（`TRIM_PKGVAR`），卸载默认保留数据。
 - **飞牛账号认证**：应用声明 `gatewayPrefix=/app/dwellhub`、`gatewaySocket=app.sock`、`allUsers=true`，由飞牛统一网关校验登录态并注入 `X-Trim-*` 身份头，应用不保存飞牛密码、也不提供独立注册登录。管理员在页面「家庭管理 → 飞牛成员权限」或 `PUT /api/v1/access` 设置普通成员策略；默认只读。只有显式设置 `DWELL_FNOS_BIND` 时才改回 TCP 监听。
 - **版本号**：`年份.月份.日.第几次修改`，如 `2027.01.01.2`。Cargo 写作 `2027.1.1+2`，`dwelld --version`、`/api/v1/health` 与页面展示统一为四位格式。
 - **发布**：先在 `CHANGELOG.md` 顶部写 `## [新版本号] - 日期` 说明，改 `hub/Cargo.toml` 的 workspace 版本，提交后执行 `GITHUB_TOKEN=… scripts/release.sh`。脚本会上传 `dwell-hub-<版本>-linux-x86_64.tar.gz`、`.sha256`、`.fpk`、`.sha256`，并把 CHANGELOG 小节作为 Release 说明。
@@ -209,7 +209,7 @@ node tools/wide.mjs       # 宽屏巡检
 - **只实现三生态**：不含涂鸦、水星私有云协议、ESP32 自研设备；不含推送；米家不支持蓝牙单点、红外、虚拟设备与多模网关路径；格力不做云 MQTT/红外；美的定时器等未做。
 - **自动化**：触发器只有定时与传感器属性比较，不支持安防模式变化、地理围栏、延时/多条件组合；进程关闭期间错过的规则不会补跑。
 - **前端**：成员策略只区分管理员 / 普通成员三档，不含邀请与更细的按房间、按设备授权；添加设备虚拟配网仍是原型交互；页面不提供离线演示模式。
-- **在线更新**：需要中枢能访问 github.com / api.github.com / raw.githubusercontent.com；只支持 x86_64 Linux 的 tar.gz 更新包，系统需有 `tar`。`.fpk` 在未安装官方 `fnpack` 的环境下以同布局 tar.gz 归档，上架飞牛应用中心前仍需用官方 `fnpack` 校验签名与权限。
+- **在线更新**：需要中枢能访问 github.com / api.github.com / raw.githubusercontent.com；只支持 x86_64 Linux 的 tar.gz 更新包，系统需有 `tar`。`.fpk` 由官方 `fnpack build --nosign` 生成，属本地调试用的未签名包：手动安装时系统可能提示“未经验证应用”，属正常现象；正式上架飞牛应用中心需用开发者证书签名。
 
 ## 8. 相关文档
 

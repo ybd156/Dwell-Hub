@@ -21,6 +21,11 @@
 - 版本号更新为 `2027.01.01.2`（Cargo `2027.1.1+2`）。
 - `fnos/dwellhub/cmd/main` 默认以 `--gateway-socket` 启动，`app/ui/config` 的 `allUsers` 改为 `true`，入口对所有飞牛用户可见，由成员策略决定权限。
 
+### 修复
+
+- `.fpk` 改用官方 `fnpack 1.3.3` 打包，外层包含 `app.tgz` 与 `cmd/`、`config/`、`wizard/`、`manifest`，修复飞牛手动安装时提示「解压 app.tgz 失败」。此前直接对应用目录打 tar.gz 得到的不是 fnOS 安装包。
+- fnOS manifest 版本改为三段整数 `2027.1.2`（年份.月份.第几次修改），满足 fnpack 的 `x.y.z` 校验；应用内展示版本仍为 `2027.01.01.2`。
+
 ## [2027.01.01.1] - 2027-01-01
 
 首个公开发布版本，同时是飞牛 fnOS 原生应用包的首版。

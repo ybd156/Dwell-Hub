@@ -18,7 +18,9 @@ IFS='.' read -r Y M D_BUILD <<<"$VER"
 D="${D_BUILD%%+*}"
 B="${D_BUILD#*+}"; [ "$B" = "$D_BUILD" ] && B=0
 DISPLAY="$(printf '%04d.%02d.%02d.%d' "$Y" "$M" "$D" "$B")"
-echo "==> 版本 v$DISPLAY"
+# fnpack 只接受 x.y.z（整数），manifest 用 年份.月份.第几次修改，例如 2027.1.2。
+FNPKG_VERSION="$((10#$Y)).$((10#$M)).$((10#$B))"
+echo "==> 版本 v$DISPLAY（fnOS manifest $FNPKG_VERSION）"
 
 if [ "$SKIP_CARGO" = "0" ]; then
   echo "==> cargo build --release -p dwelld --offline"
@@ -37,8 +39,8 @@ cp "$BIN" "$STAGE/dwellhub/app/bin/dwelld"
 chmod 755 "$STAGE/dwellhub/app/bin/dwelld"
 cp index.html "$STAGE/dwellhub/app/www/"
 cp -a assets "$STAGE/dwellhub/app/www/"
-# manifest 版本以 Cargo 为准
-sed -i "s/^version = .*/version = $DISPLAY/" "$STAGE/dwellhub/manifest"
+# fnOS manifest 版本必须是三段整数，由 Cargo 版本换算
+sed -i "s/^version = .*/version = $FNPKG_VERSION/" "$STAGE/dwellhub/manifest"
 find "$STAGE/dwellhub" -type d -exec chmod 755 {} +
 find "$STAGE/dwellhub" -type f -exec chmod 644 {} +
 chmod 755 "$STAGE/dwellhub/cmd/"*
@@ -46,14 +48,30 @@ chmod 755 "$STAGE/dwellhub/cmd/"*
 mkdir -p dist
 FPK="dist/dwellhub_${DISPLAY}_x86.fpk"
 rm -f "$FPK"
-if command -v fnpack >/dev/null 2>&1; then
-  echo "==> fnpack build"
-  (cd "$STAGE/dwellhub" && fnpack build --path . --output "$ROOT/$FPK") || {
-    echo "fnpack 打包失败，回退为 tar.gz 归档" >&2; tar -czf "$FPK" -C "$STAGE/dwellhub" .; }
-else
-  echo "==> 未找到 fnpack，使用 tar.gz 归档 .fpk"
-  tar --owner=0 --group=0 -czf "$FPK" -C "$STAGE/dwellhub" .
+# 必须用官方 fnpack 生成真正的外层结构（app.tgz + cmd/config/wizard/manifest），
+# 直接把应用目录打成 tar.gz 会得到“同布局”的假包，飞牛安装时报“解压 app.tgz 失败”。
+FNPACK="${DWELL_FNPACK:-}"
+if [ -z "$FNPACK" ] && command -v fnpack >/dev/null 2>&1; then FNPACK="$(command -v fnpack)"; fi
+if [ -z "$FNPACK" ]; then
+  CACHED="$ROOT/.toolchain/bin/fnpack-1.3.3"
+  if [ ! -x "$CACHED" ]; then
+    echo "==> 下载官方 fnpack 1.3.3"
+    mkdir -p "$(dirname "$CACHED")"
+    curl -fsSL --max-time 180 -o "$CACHED.tmp" "https://static2.fnnas.com/fnpack/fnpack-1.3.3-linux-amd64" || {
+      rm -f "$CACHED.tmp"
+      echo "无法下载 fnpack。请手动下载 fnpack-1.3.3-linux-amd64 并用 DWELL_FNPACK=/path/to/fnpack 指定。" >&2; exit 1; }
+    echo "1464d6aa9b995ebecb263c5ec60f0f4a7cbf45e0ce887836755fd65abd647d1e  $CACHED.tmp" | sha256sum -c - >/dev/null || {
+      rm -f "$CACHED.tmp"; echo "fnpack 校验和不匹配，已中止。" >&2; exit 1; }
+    chmod 755 "$CACHED.tmp"; mv "$CACHED.tmp" "$CACHED"
+  fi
+  FNPACK="$CACHED"
 fi
+echo "==> fnpack build（$("$FNPACK" 2>&1 | awk '/Version/{print $2; exit}')）"
+rm -f "$STAGE/dwellhub.fpk"
+( cd "$STAGE" && "$FNPACK" build --nosign -d "$STAGE/dwellhub" )
+[ -f "$STAGE/dwellhub.fpk" ] || { echo "fnpack 未生成 dwellhub.fpk" >&2; exit 1; }
+mv "$STAGE/dwellhub.fpk" "$FPK"
+tar -tzf "$FPK" | grep -x 'app.tgz' >/dev/null || { echo "生成的 fpk 缺少 app.tgz" >&2; exit 1; }
 (cd dist && sha256sum "$(basename "$FPK")" > "$(basename "$FPK").sha256")
 
 UPD="dist/dwell-hub-${DISPLAY}-linux-x86_64.tar.gz"
