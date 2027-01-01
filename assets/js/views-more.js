@@ -404,7 +404,7 @@
     if (isFnos) {
       if (au.is_admin) {
         accessCard = '<div class="sec-head sh-access"><h2 class="sec-title">飞牛成员权限</h2><span class="sec-note">普通成员（非管理员）</span></div>'
-          + '<div class="card" style="padding:14px 16px">'
+          + '<div class="card access-card" style="padding:14px 16px">'
           + '<div class="seg" role="group" aria-label="普通成员访问策略">'
           + '<button class="' + (pol === 'denied' ? 'active' : '') + '" data-act="member-policy" data-policy="denied">禁止访问</button>'
           + '<button class="' + (pol === 'readonly' ? 'active' : '') + '" data-act="member-policy" data-policy="readonly">只读</button>'
@@ -414,7 +414,7 @@
           + '</div>';
       } else {
         accessCard = '<div class="sec-head sh-access"><h2 class="sec-title">飞牛成员权限</h2><span class="sec-note">当前：' + esc(polLabel) + '</span></div>'
-          + '<div class="card" style="padding:14px 16px"><div class="add-note" style="margin-top:0">' + ic('shield-lock') + '<span>你的账号是飞牛普通成员，当前访问策略为「' + esc(polLabel) + '」。只有飞牛管理员可以调整成员权限。</span></div></div>';
+          + '<div class="card access-card" style="padding:14px 16px"><div class="add-note" style="margin-top:0">' + ic('shield-lock') + '<span>你的账号是飞牛普通成员，当前访问策略为「' + esc(polLabel) + '」。只有飞牛管理员可以调整成员权限。</span></div></div>';
       }
     }
     return '<div class="nav"><button class="nav-btn" data-back aria-label="返回">' + ic('arrow-left') + '</button><span class="nav-title">家庭管理</span><span class="nav-right"></span></div>'
@@ -431,7 +431,7 @@
       }).join('') + '</div>'
       + accessCard
       + (isFnos
-        ? '<div class="add-note">' + ic('info-circle') + '<span>家人用自己的飞牛账号登录 NAS 后，从飞牛桌面应用入口打开栖居即可，无需另行注册或邀请码；访问身份由飞牛统一网关校验，中枢不保存飞牛账号密码。</span></div>'
+        ? '<div class="add-note access-note">' + ic('info-circle') + '<span>家人用自己的飞牛账号登录 NAS 后，从飞牛桌面应用入口打开栖居即可，无需另行注册或邀请码；访问身份由飞牛统一网关校验，中枢不保存飞牛账号密码。</span></div>'
         : '<div class="btn-wrap"><button class="btn soft" data-act="invite">' + ic('user-plus') + '家人如何加入</button></div>');
   };
 

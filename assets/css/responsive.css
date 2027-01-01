@@ -466,10 +466,14 @@
       "home     sh-rooms"
       "sh-mem   rooms"
       "mem      rooms"
+      "sh-access rooms"
+      "access   rooms"
+      "access-note rooms"
       "btn      rooms";
     column-gap: 24px;
     row-gap: 16px;
     align-items: start;
+    align-content: start;
     max-width: 1040px;
   }
   .route-family .page > .nav { grid-area: nav; }
@@ -478,6 +482,9 @@
   .route-family .page > .mem-list { grid-area: mem; margin: 0; }
   .route-family .page > .sh-rooms { grid-area: sh-rooms; margin: 8px 0 0; }
   .route-family .page > .rooms-list { grid-area: rooms; margin: 0; }
+  .route-family .page > .sh-access { grid-area: sh-access; margin: 8px 0 0; }
+  .route-family .page > .access-card { grid-area: access; margin: 0; }
+  .route-family .page > .access-note { grid-area: access-note; margin: 0; }
   .route-family .page > .btn-wrap { grid-area: btn; margin: 8px 0 0; }
 }
 
