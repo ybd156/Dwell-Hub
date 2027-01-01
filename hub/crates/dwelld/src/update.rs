@@ -660,43 +660,79 @@ impl UpdateManager {
             self.inner.lock().unwrap().status.stage = "installing".into();
             let pending_file = updates_dir.join("fnos-install-pending.txt");
             let _ = tokio::fs::write(&pending_file, format!("{version}\n{}\n", now_millis())).await;
-            let cli_out = match install_fnos_fpk(&pkg_path).await {
-                Ok(out) => out,
+            let mut official_note;
+            let mut installed = false;
+            match install_fnos_fpk(&pkg_path).await {
+                Ok(out) => {
+                    official_note = if out.is_empty() {
+                        "appcenter-cli 无输出".to_string()
+                    } else {
+                        format!("appcenter-cli 输出：{out}")
+                    };
+                    // 轮询等待应用中心真正把新版本落到安装目录（最多 30 秒）。
+                    for i in 0..(FNOS_INSTALL_WAIT_SECS * 2) {
+                        if fnos_installed_version_matches(&version).await {
+                            installed = true;
+                            break;
+                        }
+                        if i == 0 {
+                            info!(version = %version, "appcenter-cli 已返回，等待应用中心完成安装");
+                        }
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                    }
+                    if !installed {
+                        official_note = format!(
+                            "飞牛应用中心命令已返回，但 {} 秒内安装目录的 manifest 版本仍未变成 {}（{}）",
+                            FNOS_INSTALL_WAIT_SECS,
+                            fnos_manifest_version(&version).unwrap_or_else(|| version.clone()),
+                            official_note
+                        );
+                    }
+                }
                 Err(e) => {
-                    let _ = tokio::fs::remove_file(&pending_file).await;
-                    let msg = format!("调用飞牛应用中心安装 fpk 失败：{e}");
+                    official_note = format!("调用飞牛应用中心安装 fpk 失败：{e}");
+                }
+            }
+            if installed {
+                let _ = tokio::fs::remove_file(&pending_file).await;
+                info!(version = %version, "fnOS 应用中心已完成 fpk 安装，准备重启");
+                let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("dwelld"));
+                let status = {
+                    let mut g = self.inner.lock().unwrap();
+                    g.status.downloading = false;
+                    g.status.stage = "restarting".into();
+                    g.status.available = false;
+                    g.status.applied_version = Some(version.clone());
+                    g.status.restart_required = true;
+                    g.status.last_error = None;
+                    g.status.clone()
+                };
+                // 文件已确认替换为新版本；如果应用中心没有结束旧进程，这里拉起新程序接管。
+                if let Err(e) = self.schedule_restart(exe) {
+                    let msg = format!("飞牛应用中心已安装新版本，但自动重启失败：{e}");
+                    self.finish_download(false, 0, 0);
+                    self.set_error(msg.clone());
+                    return Err(msg);
+                }
+                return Ok(status);
+            }
+            // 官方命令行在部分 fnOS 版本/权限组合下会卡住或安装不落地。
+            // 已经下载并校验过 fpk，这里直接按应用包内容自更新兜底，保证不会永远停在「交给应用中心」。
+            warn!(version = %version, reason = %official_note, "飞牛应用中心安装未确认，改用应用内自更新兜底");
+            let _ = tokio::fs::remove_file(&pending_file).await;
+            let exe = match self.apply_fnos_fallback(&pkg_path, &version, &updates_dir).await {
+                Ok(exe) => exe,
+                Err(e) => {
+                    let msg = format!(
+                        "{}；应用内自更新兜底也失败：{}",
+                        official_note, e
+                    );
                     self.finish_download(false, 0, 0);
                     self.set_error(msg.clone());
                     return Err(msg);
                 }
             };
-            // 轮询等待应用中心真正把新版本落到安装目录（最多 180 秒；慢盘/机械盘上应用中心解包可能较久）。
-            let mut installed = false;
-            for i in 0..(FNOS_INSTALL_WAIT_SECS * 2) {
-                if fnos_installed_version_matches(&version).await {
-                    installed = true;
-                    break;
-                }
-                if i == 0 {
-                    info!(version = %version, "appcenter-cli 已返回，等待应用中心完成安装");
-                }
-                tokio::time::sleep(Duration::from_millis(500)).await;
-            }
-            if !installed {
-                let msg = format!(
-                    "飞牛应用中心命令已返回，但 {} 秒内安装目录的 manifest 版本仍未变成 {}；为避免重复下载已停止自动重试。appcenter-cli 输出：{}",
-                    FNOS_INSTALL_WAIT_SECS,
-                    fnos_manifest_version(&version).unwrap_or_else(|| version.clone()),
-                    if cli_out.is_empty() { "（无输出）".to_string() } else { cli_out }
-                );
-                let _ = tokio::fs::remove_file(&pending_file).await;
-                self.finish_download(false, 0, 0);
-                self.set_error(msg.clone());
-                return Err(msg);
-            }
-            let _ = tokio::fs::remove_file(&pending_file).await;
-            info!(version = %version, "fnOS 应用中心已完成 fpk 安装，准备重启");
-            let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("dwelld"));
+            info!(version = %version, exe = %exe.display(), "应用内自更新兜底完成，准备重启");
             let status = {
                 let mut g = self.inner.lock().unwrap();
                 g.status.downloading = false;
@@ -707,9 +743,8 @@ impl UpdateManager {
                 g.status.last_error = None;
                 g.status.clone()
             };
-            // 文件已确认替换为新版本；如果应用中心没有结束旧进程，这里拉起新程序接管。
             if let Err(e) = self.schedule_restart(exe) {
-                let msg = format!("飞牛应用中心已安装新版本，但自动重启失败：{e}");
+                let msg = format!("新版本已安装，但自动重启失败：{e}");
                 self.finish_download(false, 0, 0);
                 self.set_error(msg.clone());
                 return Err(msg);
@@ -822,6 +857,91 @@ impl UpdateManager {
             return Err(msg);
         }
         Ok(status)
+    }
+
+    /// fnOS 兜底自更新：从已校验的 fpk 内解出 app.tgz，替换前端目录、可执行文件并同步 manifest。
+    /// 仅在官方 `appcenter-cli` 超时或安装未落地时使用；返回替换前记录的目标可执行文件路径。
+    async fn apply_fnos_fallback(
+        &self,
+        pkg: &Path,
+        version: &str,
+        updates_dir: &Path,
+    ) -> Result<PathBuf, String> {
+        let staging = updates_dir.join(format!("staging-fnos-{version}"));
+        let _ = tokio::fs::remove_dir_all(&staging).await;
+        let outer = staging.join("outer");
+        let app = staging.join("app");
+        tokio::fs::create_dir_all(&outer).await.map_err(|e| format!("创建暂存目录失败：{e}"))?;
+        tokio::fs::create_dir_all(&app).await.map_err(|e| format!("创建暂存目录失败：{e}"))?;
+        let pkg = pkg.to_path_buf();
+        let outer_for_tar = outer.clone();
+        let app_for_tar = app.clone();
+        tokio::task::spawn_blocking(move || -> Result<(), String> {
+            let out = std::process::Command::new("tar")
+                .arg("-xzf").arg(&pkg).arg("-C").arg(&outer_for_tar)
+                .output().map_err(|e| format!("无法执行 tar：{e}"))?;
+            if !out.status.success() {
+                return Err(format!("解包 fpk 失败：{}", String::from_utf8_lossy(&out.stderr).trim()));
+            }
+            let inner = outer_for_tar.join("app.tgz");
+            if !inner.is_file() {
+                return Err("fpk 内容不完整：缺少 app.tgz".to_string());
+            }
+            let out = std::process::Command::new("tar")
+                .arg("-xzf").arg(&inner).arg("-C").arg(&app_for_tar)
+                .output().map_err(|e| format!("无法执行 tar：{e}"))?;
+            if !out.status.success() {
+                return Err(format!("解包 app.tgz 失败：{}", String::from_utf8_lossy(&out.stderr).trim()));
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|e| format!("解包任务失败：{e}"))??;
+        let new_bin = app.join("bin/dwelld");
+        let new_www = app.join("www");
+        if !new_bin.is_file() {
+            return Err("更新包内容不完整：缺少 bin/dwelld".to_string());
+        }
+        if let Some(static_dir) = self.static_dir.clone() {
+            if new_www.is_dir() {
+                let parent = static_dir.parent().ok_or_else(|| "无法确定前端目录的父目录".to_string())?.to_path_buf();
+                let stamp = now_millis();
+                let fresh = parent.join(format!(".www-new-{stamp}"));
+                let backup = parent.join(format!(".www-old-{stamp}"));
+                let src = new_www.clone();
+                let dst = fresh.clone();
+                tokio::task::spawn_blocking(move || copy_dir_all(&src, &dst))
+                    .await.map_err(|e| format!("复制前端任务失败：{e}"))?
+                    .map_err(|e| format!("复制新前端失败：{e}"))?;
+                let had_old = static_dir.exists();
+                if had_old {
+                    tokio::fs::rename(&static_dir, &backup).await.map_err(|e| format!("备份旧前端失败：{e}"))?;
+                }
+                if let Err(e) = tokio::fs::rename(&fresh, &static_dir).await {
+                    if had_old { let _ = tokio::fs::rename(&backup, &static_dir).await; }
+                    let _ = tokio::fs::remove_dir_all(&fresh).await;
+                    return Err(format!("替换前端目录失败：{e}"));
+                }
+                if had_old { let _ = tokio::fs::remove_dir_all(&backup).await; }
+            }
+        }
+        let current_exe = std::env::current_exe().map_err(|e| format!("无法定位当前程序路径：{e}"))?;
+        let current_exe = sanitize_exe_path(current_exe);
+        let tmp_bin = current_exe.with_file_name(format!(".dwelld-new-{}", std::process::id()));
+        tokio::fs::copy(&new_bin, &tmp_bin).await.map_err(|e| format!("复制新程序失败：{e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            tokio::fs::set_permissions(&tmp_bin, std::fs::Permissions::from_mode(0o755))
+                .await.map_err(|e| format!("设置程序权限失败：{e}"))?;
+        }
+        if let Err(e) = tokio::fs::rename(&tmp_bin, &current_exe).await {
+            let _ = tokio::fs::remove_file(&tmp_bin).await;
+            return Err(format!("替换程序文件失败：{e}"));
+        }
+        self.update_fnos_manifest(version).await;
+        let _ = tokio::fs::remove_dir_all(&staging).await;
+        Ok(current_exe)
     }
 
     /// 依次尝试各线路下载同一个 GitHub 资源；返回内容与实际成功的线路。
@@ -978,7 +1098,7 @@ impl UpdateManager {
 }
 
 /// 调用飞牛官方 `appcenter-cli install-fpk <路径>` 安装或升级应用包。
-const FNOS_INSTALL_WAIT_SECS: u64 = 180;
+const FNOS_INSTALL_WAIT_SECS: u64 = 30;
 
 /// 去掉 Linux `/proc/self/exe` 在可执行文件被替换后附加的 ` (deleted)` 后缀。
 fn sanitize_exe_path(exe: PathBuf) -> PathBuf {
@@ -1024,7 +1144,7 @@ async fn install_fnos_fpk(pkg: &Path) -> Result<String, String> {
         .map_err(|e| format!("无法执行 {cli_for_log}：{e}"))?;
     let pid = child.id();
     let wait = tokio::task::spawn_blocking(move || child.wait());
-    let status = match tokio::time::timeout(Duration::from_secs(90), wait).await {
+    let status = match tokio::time::timeout(Duration::from_secs(30), wait).await {
         Ok(Ok(Ok(status))) => status,
         Ok(Ok(Err(e))) => return Err(format!("等待 {cli_for_log} 退出失败：{e}")),
         Ok(Err(e)) => return Err(format!("安装任务异常：{e}")),
@@ -1036,7 +1156,7 @@ async fn install_fnos_fpk(pkg: &Path) -> Result<String, String> {
                 .stderr(Stdio::null())
                 .status();
             return Err(format!(
-                "{cli_for_log} install-fpk 运行超过 90 秒仍未退出；安装日志见 {}",
+                "{cli_for_log} install-fpk 运行超过 30 秒仍未退出；安装日志见 {}",
                 log_path.display()
             ));
         }
@@ -1169,6 +1289,21 @@ fn fnos_manifest_version(display: &str) -> Option<String> {
     }
     let build: u64 = parts[3].parse().ok()?;
     Some(format!("{}{:02}{:02}.{}", parts[0], month, day, build))
+}
+
+fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        let to = dst.join(entry.file_name());
+        if ty.is_dir() {
+            copy_dir_all(&entry.path(), &to)?;
+        } else {
+            std::fs::copy(entry.path(), &to)?;
+        }
+    }
+    Ok(())
 }
 
 async fn replace_dir(new_dir: &Path, target: &Path, work: &Path) -> Result<(), String> {
