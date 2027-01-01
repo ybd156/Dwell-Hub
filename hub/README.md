@@ -65,7 +65,7 @@ cargo build -p dwelld
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/health` | `{"status":"ok","version":"2027.01.01.20","uptime_ms":…,"backend_ok":true,"simulated":false}`；`version` 为展示版本（年份.月份.日.第几次修改）；`--sim` 启动时 `simulated:true`，前端据此显示“模拟中枢 · 模拟设备（非真机）” |
+| GET | `/health` | `{"status":"ok","version":"2027.01.01.21","uptime_ms":…,"backend_ok":true,"simulated":false}`；`version` 为展示版本（年份.月份.日.第几次修改）；`--sim` 启动时 `simulated:true`，前端据此显示“模拟中枢 · 模拟设备（非真机）” |
 | GET · POST | `/setup`、`/setup/complete` | 首次配置引导：`{needs_setup,completed,simulated,version,home,devices,accounts,cameras,auto_update,platform,data_dir}`；只有未完成引导且无设备/账号/摄像头时才 `needs_setup:true`。`complete` 提交 `{home_name,timezone,auto_update}`，写入 `setup.completed`、`home.profile`、`update.config` 并广播 `app_changed` |
 | GET | `/update` | 更新状态 `{current_version,latest_version,available,auto_update,repo,source,source_name,sources,active_source,release_url,notes,published_at,checked_at_ms,downloading,downloaded_bytes,total_bytes,last_error,applied_version,restart_required}`；`sources` 为内置线路表 `{id,name,note,kind}`，`active_source` 为上次实际使用的线路名 |
 | POST | `/update/check` | 立即联网检查 GitHub Releases：`auto` 依次尝试 gh-proxy.org → gh-proxy.com → GitHub 官方，指定线路只走该线路；API 失败或限流时回退 `releases/latest` 网页跳转与 `CHANGELOG.md`；结果写入状态并返回 |
@@ -201,7 +201,7 @@ node scripts/e2e-sim.mjs target/release/dwelld            # 模拟家居端到�
 - 只实现了三生态接入（局域网直连为主，米家另含云端 MIoT 属性兜底），不含涂鸦、水星安防私有云协议、ESP32 自研设备；不含推送。
 - 小米需要中枢网关并以中枢 `getDevList` 为设备来源；`specV2Access=true` 的设备走本地 MIPS，`specV2Access=false` 的设备（如部分空调伴侣）走云端 MIoT 属性读写兜底，需有效 OAuth 令牌。不支持蓝牙单点、红外、虚拟设备，也不支持通过多模网关的 XiaomiGateway3 路径。
 - 美的只支持 M-Smart v3 的空调/电热水器/燃气热水器（局域网 UDP 自动发现已做，TLS 新固件、定时器等未做）；格力只做 UDP 7000（云 MQTT、红外未做）。两家的真实设备验证到连接/状态读取，写控制、燃气热水器 E3 与格力 V2 `bind` 等仍未真机验证，详见各 crate README 的验证范围。
-- 在线更新只支持 x86_64 Linux。飞牛 fnOS 上（`DWELL_PLATFORM=fnos`、设置了 `DWELL_FNOS_MANIFEST` 或存在 `/var/apps/dwellhub/manifest`）优先下载并校验 `.fpk`，通过官方 `appcenter-cli install-fpk <路径>` 安装/升级，应用中心记录的版本随之更新；命令行工具可用 `DWELL_APPCENTER_CLI` 指定；因 `appcenter-cli` 需要访问 root 才能连接的 `/run/trim_app_cgi/rpcbroker`，fnOS 包以 `run-as: root` 运行，不在 PATH 时会尝试 `/usr/trim/bin`、`/usr/local/bin`、`/usr/bin`，调用失败会在更新页报错并保留现有安装。独立部署仍使用 tar.gz：依赖 `tar` 解包与替换 `dwelld` 所在目录及 `static_dir` 的写权限；更新源为 GitHub Releases（可用环境变量 `DWELL_UPDATE_REPO` 改仓库）；内置线路表为智能选择、官方直连、gh-proxy.com、gh-proxy.org、ghproxy.net（仅文件加速），反代可用性取决于第三方服务；未做增量包、签名（仅 SHA-256 完整性）与灰度。自动更新开关只保存在应用数据库 `update.config`，由应用内「我的 → 系统更新」修改；飞牛安装/设置向导不收集该设置，也不再读取 `DWELL_AUTO_UPDATE` 或 `update.env`。
+- 在线更新只支持 x86_64 Linux。飞牛 fnOS 原生应用（`DWELL_PLATFORM=fnos`、设置了 `DWELL_FNOS_MANIFEST` 或存在 `/var/apps/dwellhub/manifest`）的安装、校验、升级与重启全部由飞牛应用中心负责：应用内只检查并提示新版本，`POST /update/apply` 返回明确错误，自动更新任务直接停用，也不再改写已安装 manifest；应用以普通包用户运行（`run-as: package`）。独立部署使用 tar.gz：依赖 `tar` 解包与替换 `dwelld` 所在目录及 `static_dir` 的写权限；更新源为 GitHub Releases（可用环境变量 `DWELL_UPDATE_REPO` 改仓库）；内置线路表为智能选择、官方直连、gh-proxy.com、gh-proxy.org、ghproxy.net（仅文件加速），反代可用性取决于第三方服务；未做增量包、签名（仅 SHA-256 完整性）与灰度。自动更新开关只保存在应用数据库 `update.config`，由应用内「我的 → 系统更新」修改，仅对独立部署生效；飞牛安装/设置向导不收集该设置，也不再读取 `DWELL_AUTO_UPDATE` 或 `update.env`。
 - 前端实时模式已接通设备快照 / WS 推送 / 设备命令 / 适配器状态 / 场景 / 自动化 / 安防 / 消息 / 摄像头 / 账号绑定 / 首次配置引导 / 在线更新 / 飞牛网关身份与成员策略；只读成员不渲染控制入口且写操作被后端拒绝，非管理员跳过账号绑定、摄像头与更新请求；能源页如实显示未接入计量，NVR 录像检索等尚未接入。页面不内置演示数据，未连接中枢时只显示连接引导。
 - 模拟后端（`dwell-sim`）是静态属性存储：热水器断电后仅 `on` 变为 `false`，`heating` 仍为 `true`、`power_w` 仍为 `2000`、`remain_min` 仍为 `95`。前端已按 `on` 派生「已关闭 / 0 W / 剩余 —」的显示，接入真机后这些派生属性应以后端上报为准。
 

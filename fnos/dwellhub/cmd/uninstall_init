@@ -11,10 +11,8 @@ fi
 stop_lingering_processes
 cleanup_runtime_files
 
-log_info "Removing all application data in ${PKGVAR} (accounts, devices, scenes, cameras, settings)."
-if cleanup_all_data; then
-    log_info "All application data removed."
-else
-    log_error "Failed to remove some application data in ${PKGVAR}."
-fi
+# 重要：这里不删除 ${PKGVAR}（数据库、master.key、hub.json、账号凭据）。
+# fnOS 升级时也会执行旧包的卸载脚本；过去在这里 rm -rf 数据目录，导致每次升级后都被重置成首次配置。
+# 卸载时由飞牛应用中心移除应用数据目录；脚本只负责停服务与清理运行期文件。
+log_info "Service stopped and runtime files cleaned; persistent data kept for upgrade safety."
 exit 0

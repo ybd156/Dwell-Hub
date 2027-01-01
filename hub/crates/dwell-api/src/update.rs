@@ -120,7 +120,7 @@ pub struct UpdateStatus {
     pub applied_version: Option<String>,
     /// 是否已替换文件、需要重启生效。
     pub restart_required: bool,
-    /// 安装方式：`binary` 直接替换程序与前端资源；`appcenter` 在飞牛 fnOS 上交给官方应用中心安装 fpk。
+    /// 安装方式：`binary` 直接替换程序与前端资源；`appcenter` 表示飞牛 fnOS 原生应用，由飞牛应用中心安装与升级，应用内只检查并提示。
     #[serde(default = "default_install_mode")]
     pub install_mode: String,
 }

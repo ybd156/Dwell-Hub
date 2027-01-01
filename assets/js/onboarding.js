@@ -412,7 +412,7 @@
     else if (applying) { stateText = stageText(u); stateCls = 'busy'; }
     else if (u.restart_required) { stateText = '已安装 v' + (u.applied_version || '') + '，等待中枢重启生效'; stateCls = 'ok'; }
     else if (u.last_error) { stateText = u.last_error; stateCls = 'err'; }
-    else if (u.available) { stateText = '发现新版本 v' + (u.latest_version || ''); stateCls = 'new'; }
+    else if (u.available) { stateText = u.install_mode === 'appcenter' ? ('发现新版本 v' + (u.latest_version || '') + '，请在飞牛应用中心更新') : ('发现新版本 v' + (u.latest_version || '')); stateCls = 'new'; }
     else if (u.checked_at_ms) { stateText = '已是最新版本'; stateCls = 'ok'; }
     else { stateText = '尚未检查过更新'; }
 
@@ -436,16 +436,21 @@
           : '<div class="ob-bar indet"><i></i></div>') : '')
       + '<div class="ob-upd-btns">'
       + '<button class="btn soft" data-ob-act="check"' + (busy || applying ? ' disabled' : '') + '>' + (busy === 'check' ? '检查中…' : '检查更新') + '</button>'
-      + (u.available || u.restart_required || applying ? '<button class="btn" data-ob-act="apply"' + (busy || applying || u.restart_required ? ' disabled' : '') + '>' + (applying ? '更新中…' : (u.restart_required ? '等待重启' : '立即更新')) + '</button>' : '')
+      + (u.install_mode !== 'appcenter' && (u.available || u.restart_required || applying) ? '<button class="btn" data-ob-act="apply"' + (busy || applying || u.restart_required ? ' disabled' : '') + '>' + (applying ? '更新中…' : (u.restart_required ? '等待重启' : '立即更新')) + '</button>' : '')
       + '</div></div>'
       + '<div class="ob-src">'
       + '<div class="ob-src-head"><b>更新线路</b><span>' + (busy === 'source' ? '正在切换…' : '内置线路，自动回退，无需填写地址') + '</span></div>'
       + '<select class="ob-src-select" data-ob-src aria-label="更新线路"' + (busy ? ' disabled' : '') + '>' + srcOpts + '</select>'
       + '<p class="ob-src-note">' + esc(srcNote) + '</p>'
       + '</div>'
-      + '<div class="info-card"><div class="info-row"><span>自动更新</span><button class="sw' + (u.auto_update ? ' on' : '') + '" data-ob-act="auto" role="switch" aria-checked="' + (!!u.auto_update) + '" aria-label="自动更新"' + (busy ? ' disabled' : '') + '></button></div>'
-      + '<div class="info-row"><span>更新内容</span><b>' + (u.auto_update ? '发现新版本后自动下载安装' : '仅提示，由你手动更新') + '</b></div>'
-      + '<div class="info-row"><span>生效方式</span><b>' + (u.install_mode === 'appcenter' ? '下载并校验 fpk，由飞牛应用中心安装并重启（应用中心版本同步更新）' : '替换程序与前端资源后自动重启') + '</b></div></div>';
+      + (u.install_mode === 'appcenter'
+          ? '<div class="info-card"><div class="info-row"><span>安装与升级</span><b>由飞牛应用中心负责</b></div>'
+            + '<div class="info-row"><span>自动更新</span><b>在飞牛应用中心设置</b></div>'
+            + '<div class="info-row"><span>生效方式</span><b>在应用中心更新到新版本后，应用由飞牛自动重启</b></div></div>'
+            + '<div class="card" style="margin-top:12px"><div class="info-row"><span>飞牛 OS 原生应用不自行替换程序或调用安装命令；这里只检查是否有新版本并提示，升级、校验与重启全部交给飞牛应用中心。</span></div></div>'
+          : '<div class="info-card"><div class="info-row"><span>自动更新</span><button class="sw' + (u.auto_update ? ' on' : '') + '" data-ob-act="auto" role="switch" aria-checked="' + (!!u.auto_update) + '" aria-label="自动更新"' + (busy ? ' disabled' : '') + '></button></div>'
+            + '<div class="info-row"><span>更新内容</span><b>' + (u.auto_update ? '发现新版本后自动下载安装' : '仅提示，由你手动更新') + '</b></div>'
+            + '<div class="info-row"><span>生效方式</span><b>替换程序与前端资源后自动重启</b></div></div>');
 
     if (u.available && u.notes) {
       html += '<div class="sec-head" style="margin-top:18px"><h2 class="sec-title" style="font-size:15px">新版本 v' + esc(u.latest_version) + ' 说明</h2>' + (u.published_at ? '<span class="sec-note">' + esc(String(u.published_at).slice(0, 10)) + '</span>' : '') + '</div>'

@@ -15,15 +15,8 @@ log_info() {
     if [ -n "${LOG}" ]; then printf '%s\n' "$*" >"${LOG}" 2>/dev/null || true; fi
 }
 
-# 卸载即彻底清理：不依赖向导开关或环境变量是否传入，重复执行也安全。
-PKGETC="${TRIM_PKGETC:-/var/apps/${APPNAME}/etc}"
-for d in "${PKGVAR}" "${PKGTMP}" "${PKGETC}" "/var/apps/${APPNAME}/var" "/var/apps/${APPNAME}/tmp" "/var/apps/${APPNAME}/etc"; do
-    case "${d}" in
-        "" | "/" | "/var" | "/var/apps" ) continue ;;
-    esac
-    if [ -e "${d}" ]; then rm -rf -- "${d}" 2>/dev/null || true; fi
-done
-log_info "All application data removed."
+# 不删除 ${PKGVAR}：fnOS 升级流程也会经过卸载脚本，这里清空数据会把账号、设备与配置一起抹掉。
+# 只清理运行期 socket/备份文件；应用数据目录由飞牛应用中心在真正卸载时移除。
 rm -f "${APPDEST}/app.sock" "${APPDEST}/bin/dwelld.old" "${APPDEST}/bin/.dwelld.new" 2>/dev/null || true
-log_info "${APPNAME} removed."
+log_info "${APPNAME} removed; runtime files cleaned (persistent data left to the system uninstaller)."
 exit 0
