@@ -641,14 +641,14 @@
   };
   live.startXiaomiOAuth = function (payload) {
     if (live.mode !== 'live') return Promise.resolve({ ok: false, message: '未连接家庭中枢' });
-    return sendJSON('POST', '/api/v1/accounts/xiaomi/oauth/start', payload || {}, 15000).then(function (r) {
+    return sendJSON('POST', '/api/v1/accounts/xiaomi/oauth/start', payload || {}, 30000).then(function (r) {
       if (r.ok && r.body) return { ok: true, result: r.body };
       return { ok: false, message: apiMessage(r) };
     }).catch(function (err) { return { ok: false, message: String((err && err.message) || err) }; });
   };
   live.completeXiaomiOAuth = function (payload) {
     if (live.mode !== 'live') return Promise.resolve({ ok: false, message: '未连接家庭中枢' });
-    return sendJSON('POST', '/api/v1/accounts/xiaomi/oauth/complete', payload || {}, 60000).then(function (r) {
+    return sendJSON('POST', '/api/v1/accounts/xiaomi/oauth/complete', payload || {}, 180000).then(function (r) {
       if (r.ok && r.body) {
         refreshAccounts();
         refreshAdapters().then(function () { refreshSnapshot(); });
