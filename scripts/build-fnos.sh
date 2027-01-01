@@ -62,7 +62,9 @@ cp -a assets "$STAGE/dwellhub/app/www/"
 sed -i "s/^version = .*/version = $FNPKG_VERSION/" "$STAGE/dwellhub/manifest"
 find "$STAGE/dwellhub" -type d -exec chmod 755 {} +
 find "$STAGE/dwellhub" -type f -exec chmod 644 {} +
-chmod 755 "$STAGE/dwellhub/cmd/"*
+# 可执行文件必须在包内就保留 755：应用中心升级解包后若尚未执行 install_callback，
+# 自更新进程拉起新 dwelld 时不应依赖回调补权限。
+chmod 755 "$STAGE/dwellhub/cmd/"* "$STAGE/dwellhub/app/bin/dwelld"
 
 mkdir -p dist
 FPK="dist/dwellhub_${DISPLAY}_x86.fpk"
