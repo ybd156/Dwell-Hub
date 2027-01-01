@@ -384,7 +384,16 @@ impl XiaomiOAuthClient {
             .await
             .map_err(|e| AccountError::Network(format!("请求小米令牌接口失败：{e}")))?;
         let body = read_json(resp, "小米令牌接口").await?;
-        parse_token_response(&body)
+        parse_token_response(&body).map_err(|e| {
+            let text = e.to_string();
+            if text.contains("96013") {
+                AccountError::Login("小米授权码无效、已使用或已过期，请回到应用重新生成授权链接后再授权".into())
+            } else if text.contains("96002") {
+                AccountError::Login("小米拒绝了令牌请求（96002 invalid request）：请确认已更新到最新版、重新生成授权链接后再试".into())
+            } else {
+                e
+            }
+        })
     }
 
     /// 授权码换令牌。
@@ -393,8 +402,10 @@ impl XiaomiOAuthClient {
         if code.is_empty() {
             return Err(AccountError::Login("小米授权码为空".into()));
         }
+        // 参考实现把 client_id 作为整数提交；纯数字 client_id 按整数发送，兼容自定义字符串。
+        let client_id = self.opts.client_id.trim().parse::<u64>().map(Value::from).unwrap_or_else(|_| Value::from(self.opts.client_id.clone()));
         self.token_request(json!({
-            "client_id": self.opts.client_id,
+            "client_id": client_id,
             "redirect_uri": self.opts.redirect_uri,
             "code": code,
             "device_id": self.opts.device_id,

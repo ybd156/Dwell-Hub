@@ -823,12 +823,24 @@ fn required_secret(store: &Store, name: &str) -> Result<String, AppError> {
 }
 
 fn xiaomi_device_id(store: &Store) -> Result<String, AppError> {
+    // 小米公共 OAuth 客户端要求设备标识为 `ha.<32 位小写十六进制>`（参考实现的
+    // sha256(...).hexdigest()[:32]）。旧版本生成过 `dwell.<带连字符的 UUID>`，
+    // 授权页能通过但换令牌会被小米以 96002 invalid request 拒绝，这里原地迁移。
+    let normalize = |raw: &str| -> Option<String> {
+        let raw = raw.trim();
+        let tail = raw.strip_prefix("ha.").or_else(|| raw.strip_prefix("dwell."))?;
+        let hex: String = tail.chars().filter(|c| *c != '-').collect::<String>().to_ascii_lowercase();
+        (hex.len() == 32 && hex.chars().all(|c| c.is_ascii_hexdigit())).then(|| format!("ha.{hex}"))
+    };
     if let Some(existing) = store.get_setting(XIAOMI_DEVICE_ID_KEY).map_err(persist_err)? {
-        if !existing.trim().is_empty() {
-            return Ok(existing);
+        if let Some(fixed) = normalize(&existing) {
+            if fixed != existing {
+                store.set_setting(XIAOMI_DEVICE_ID_KEY, &fixed).map_err(persist_err)?;
+            }
+            return Ok(fixed);
         }
     }
-    let id = format!("dwell.{}", uuid::Uuid::new_v4());
+    let id = format!("ha.{}", uuid::Uuid::new_v4().simple());
     store.set_setting(XIAOMI_DEVICE_ID_KEY, &id).map_err(persist_err)?;
     Ok(id)
 }
@@ -2083,6 +2095,22 @@ pub async fn restore_bound_adapters(store: &Arc<Store>, home_id: &str) -> Vec<Ma
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn xiaomi_device_id_uses_ha_prefix_and_migrates_legacy_uuid() {
+        let store = Store::open_in_memory().expect("store");
+        let fresh = xiaomi_device_id(&store).unwrap();
+        assert!(fresh.starts_with("ha."), "fresh id: {fresh}");
+        assert_eq!(fresh.len(), 3 + 32);
+        assert!(fresh[3..].chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        let legacy = format!("dwell.{}", uuid::Uuid::new_v4());
+        store.set_setting(XIAOMI_DEVICE_ID_KEY, &legacy).unwrap();
+        let migrated = xiaomi_device_id(&store).unwrap();
+        assert!(migrated.starts_with("ha."));
+        assert_eq!(migrated.len(), 35);
+        assert!(!migrated.contains('-'));
+        assert_eq!(xiaomi_device_id(&store).unwrap(), migrated);
+    }
 
     #[test]
     fn masks_accounts_without_leaking_full_value() {
