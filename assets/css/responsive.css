@@ -121,9 +121,7 @@
   }
   .sb-brand { display: flex; align-items: center; justify-content: center; width: 100%; padding: 2px 0 4px; }
   .sb-logo {
-    width: 44px; height: 44px; border-radius: 15px; flex: none;
-    display: grid; place-items: center; font-size: 23px; color: #173F30;
-    background: linear-gradient(145deg, #F9DFAE, #F2A03D);
+    width: 44px; height: 44px; border-radius: 12px; flex: none;
     box-shadow: 0 10px 18px -8px rgba(0, 0, 0, .55);
   }
   .sb-brand-text { display: none; }

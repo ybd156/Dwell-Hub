@@ -124,6 +124,10 @@ pub struct XiaomiCloudDevice {
     pub did: String,
     pub name: String,
     pub model: Option<String>,
+    /// 云端下发的局域网 IP（部分 Wi-Fi 设备有值）。
+    pub ip: Option<String>,
+    /// 云端下发的 miIO token（仅 Wi-Fi 设备有值，Mesh/蓝牙为空）。
+    pub token: Option<String>,
 }
 
 /// 适配器配置。
@@ -185,6 +189,8 @@ struct Shared {
     cloud: Option<CloudClient>,
     cloud_only: bool,
     cloud_devices: Vec<XiaomiCloudDevice>,
+    /// 可局域网直连的 Wi-Fi 设备：did → miIO 客户端。
+    miio: HashMap<String, Arc<crate::miio::MiioClient>>,
     rooms: HashMap<String, (String, String)>,
     hub_ip: Ipv4Addr,
     hub_port: u16,
@@ -411,6 +417,23 @@ impl XiaomiAdapter {
             None => None,
         };
         let cloud_only = factory.is_none();
+        let miio = {
+            let mut seeds = HashMap::new();
+            for d in &cfg.cloud_devices {
+                let model = d.model.as_deref().unwrap_or("");
+                // 中枢网关、电视走各自协议，不尝试 miIO UDP；其余有 IPv4 + token 的 Wi-Fi 设备直连。
+                if model.starts_with("xiaomi.gateway") || model.starts_with("lumi.gateway") || model.starts_with("xiaomi.tv") {
+                    continue;
+                }
+                if d.ip.is_some() && d.token.is_some() {
+                    seeds.insert(
+                        d.did.clone(),
+                        crate::miio::MiioSeed { ip: d.ip.clone(), token: d.token.clone() },
+                    );
+                }
+            }
+            crate::miio::build_clients(&seeds)
+        };
         let shared = Shared {
             creds: cfg.credentials,
             profiles: cfg.profiles,
@@ -419,6 +442,7 @@ impl XiaomiAdapter {
             cloud,
             cloud_only,
             cloud_devices: cfg.cloud_devices,
+            miio,
             rooms: cfg.rooms,
             hub_ip,
             hub_port,
@@ -836,6 +860,7 @@ impl Shared {
                 if seed.did.is_empty() || seed.did == "xiaomi:hub" {
                     continue;
                 }
+                let has_miio = self.miio.contains_key(&seed.did);
                 let model = seed.model.clone();
                 let profile = model.as_deref().and_then(|m| self.profile_for(m));
                 let device_type = profile.and_then(|p| p.device_type).unwrap_or(DeviceType::Sensor);
@@ -846,7 +871,7 @@ impl Shared {
                     seed.name.clone(),
                     device_type,
                     Eco::Mijia,
-                    "miot-cloud",
+                    if has_miio { "miio" } else { "miot-cloud" },
                 );
                 device.home_id = self.home_id.clone();
                 if let Some((rid, rname)) = self.rooms.get(&seed.did) {
@@ -872,7 +897,13 @@ impl Shared {
         for device in upserts {
             let _ = events.send(AdapterEvent::DeviceUpsert { device }).await;
         }
-        self.set_health(true, Some("云端模式（未连接家庭中枢网关）".to_string()));
+        let local_count = self.miio.len();
+        let detail = if local_count > 0 {
+            format!("云端模式（未连接家庭中枢网关，{local_count} 台 Wi-Fi 设备启用局域网直连）")
+        } else {
+            "云端模式（未连接家庭中枢网关）".to_string()
+        };
+        self.set_health(true, Some(detail));
         let targets: Vec<(String, Vec<(u32, u32, String, ValueTransform)>)> = {
             let devices = lock(&self.devices);
             devices
@@ -1326,6 +1357,17 @@ impl Shared {
             .map(|c| c.spec_v2_access)
             .unwrap_or(true);
         if !spec_v2 {
+            if let Some(client) = self.miio.get(did) {
+                match client.get_property(siid, piid).await {
+                    Ok(v) => {
+                        tracing::debug!(did, siid, piid, "miio local get_properties ok");
+                        return Ok(json!({ "value": v }));
+                    }
+                    Err(e) => {
+                        tracing::debug!(did, siid, piid, error = %e, "miio local read failed, falling back to cloud");
+                    }
+                }
+            }
             let cloud = self
                 .cloud
                 .as_ref()
@@ -1560,6 +1602,22 @@ impl Shared {
             )));
         }
         if self.cloud_only || !cached.spec_v2_access {
+            if let Some(client) = self.miio.get(did) {
+                match client.set_property(binding.siid, binding.piid, &device_value).await {
+                    Ok(()) => {
+                        tracing::debug!(
+                            device_id = %cmd.device_id,
+                            siid = binding.siid,
+                            piid = binding.piid,
+                            "miio local set_properties ok"
+                        );
+                        return Ok(());
+                    }
+                    Err(e) => {
+                        tracing::debug!(device_id = %cmd.device_id, error = %e, "miio local write failed, falling back to cloud");
+                    }
+                }
+            }
             let cloud = self.cloud.as_ref().ok_or_else(|| {
                 AdapterError::Unsupported(format!(
                     "device {} has specV2Access=false and cloud fallback is not configured",

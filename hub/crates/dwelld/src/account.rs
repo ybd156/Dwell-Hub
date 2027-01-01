@@ -833,6 +833,24 @@ fn xiaomi_device_id(store: &Store) -> Result<String, AppError> {
     Ok(id)
 }
 
+/// 把米家云端下发的设备 miIO 令牌写入 vault（不进入 settings/前端视图）。
+fn save_xiaomi_miio_tokens(store: &Store, devices: &[xiaomi::XiaomiDevice]) -> Result<usize, AppError> {
+    let mut saved = 0usize;
+    for d in devices {
+        let Some(token) = d.token.as_deref().map(str::trim).filter(|t| t.len() == 32 && t.chars().all(|c| c.is_ascii_hexdigit())) else {
+            continue;
+        };
+        put_secret_text(store, &format!("account:xiaomi:miio:{token_key}", token_key = d.did), &token.to_ascii_lowercase())?;
+        saved += 1;
+    }
+    Ok(saved)
+}
+
+fn xiaomi_miio_token(store: &Store, did: &str) -> Option<String> {
+    let name = format!("account:xiaomi:miio:{did}");
+    secret_text(store, &name).ok().flatten().filter(|t| t.len() == 32 && t.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
 fn xiaomi_options(store: &Store) -> Result<XiaomiOptions, AppError> {
     let device_id = xiaomi_device_id(store)?;
     XiaomiOptions::from_env(device_id, "cn").map_err(|e| AppError::Unsupported(e.to_string()))
@@ -1018,6 +1036,7 @@ pub async fn complete_xiaomi_oauth(
     put_secret_text(store, XIAOMI_VIRTUAL_DID, &virtual_did)?;
     put_secret_text(store, XIAOMI_GROUP_ID, &group_id)?;
     put_secret_text(store, XIAOMI_HOME_ID, &home.id)?;
+    let _ = save_xiaomi_miio_tokens(store, &data.devices)?;
     let _ = store.delete_setting(XIAOMI_FLOW_KEY);
 
     let devices: Vec<StoredDevice> = data
@@ -1172,9 +1191,11 @@ fn build_xiaomi_config(
                 continue;
             }
             cfg.cloud_devices.push(dwell_xiaomi::XiaomiCloudDevice {
-                did: d.device_id,
+                did: d.device_id.clone(),
                 name: d.name,
                 model,
+                ip: d.ip.clone(),
+                token: xiaomi_miio_token(store, &d.device_id),
             });
         }
     }
@@ -1459,10 +1480,14 @@ pub async fn sync_binding(store: &Arc<Store>, eco: &str) -> Result<AccountSyncRe
                 .and_then(|id| data.homes.iter().find(|h| h.id == id))
                 .or_else(|| data.homes.first())
                 .ok_or_else(|| AppError::Invalid("小米账号下没有米家家庭".into()))?;
+            let _ = save_xiaomi_miio_tokens(store, &data.devices)?;
             for d in data.devices.iter().filter(|d| d.home_id.as_deref() == Some(home.id.as_str())) {
                 if let Some(item) = b.devices.iter_mut().find(|x| x.device_id == d.did) {
                     item.name = d.name.clone();
                     item.model = d.model.clone();
+                    if d.local_ip.is_some() {
+                        item.ip = d.local_ip.clone();
+                    }
                     if d.room_name.is_some() {
                         item.room_id = d.room_id.clone();
                         item.room_name = d.room_name.clone();

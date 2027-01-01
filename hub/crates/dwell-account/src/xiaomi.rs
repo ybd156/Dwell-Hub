@@ -196,6 +196,9 @@ pub struct XiaomiDevice {
     pub online: bool,
     #[serde(default)]
     pub local_ip: Option<String>,
+    /// 局域网 miIO 令牌（32 位十六进制）；云端设备列表在支持时返回。
+    #[serde(default)]
+    pub token: Option<String>,
     #[serde(default)]
     pub home_id: Option<String>,
     #[serde(default)]
@@ -589,8 +592,10 @@ impl XiaomiCloudClient {
             for chunk in home.dids.chunks(150) {
                 let mut start_did: Option<String> = None;
                 for _ in 0..50 {
+                    // 必须显式声明 fields，否则云端不会下发 token / localip（miIO 直连需要）。
                     let mut body = json!({
-                        "limit": 200, "get_split_device": true, "get_third_device": true, "dids": chunk
+                        "limit": 200, "get_split_device": true, "get_third_device": true, "dids": chunk,
+                        "fields": ["did", "name", "model", "local_ip", "localip", "token", "isOnline", "spec_type", "room_id"]
                     });
                     if let Some(s) = &start_did {
                         body["start_did"] = json!(s);
@@ -618,7 +623,13 @@ impl XiaomiCloudClient {
                                 model,
                                 urn: d.get("spec_type").and_then(Value::as_str).map(str::to_string),
                                 online: d.get("isOnline").and_then(Value::as_bool).unwrap_or(false),
-                                local_ip: d.get("local_ip").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string),
+                                local_ip: d
+                                    .get("local_ip")
+                                    .or_else(|| d.get("localip"))
+                                    .and_then(Value::as_str)
+                                    .filter(|s| !s.is_empty())
+                                    .map(str::to_string),
+                                token: d.get("token").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string),
                                 home_id: Some(home.id.clone()),
                                 room_id: room.map(|r| r.id.clone()),
                                 room_name: room.map(|r| r.name.clone()),

@@ -17,8 +17,7 @@
 @keyframes ob-in { from { opacity: 0; transform: translateY(14px) scale(.98); } to { opacity: 1; transform: none; } }
 
 .ob-brand { display: flex; align-items: center; gap: 11px; margin-bottom: 20px; }
-.ob-logo { width: 42px; height: 42px; border-radius: 14px; background: var(--pine); color: #FFF9EC; display: inline-flex; align-items: center; justify-content: center; font-size: 22px; flex: none; }
-.ob-logo .ic { font-size: 22px; line-height: 1; }
+.ob-logo { width: 42px; height: 42px; border-radius: 12px; flex: none; }
 .ob-brand b { display: block; font-size: 15px; font-weight: 700; }
 .ob-brand span { display: block; font-size: 11.5px; color: var(--muted); margin-top: 2px; }
 

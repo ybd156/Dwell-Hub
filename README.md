@@ -13,7 +13,7 @@
 
 | 生态 | 实现 | 能力边界与验证状态 |
 |---|---|---|
-| 小米米家 | 中枢本地：MIPS TLV + mTLS MQTT 5 + mDNS + `proxy/*`；云端兜底：MIoT 属性 `get`/`set` | 需要小米中枢网关，设备列表来自中枢 `getDevList`。`specV2Access=true` 的设备走本地读写与推送；`specV2Access=false` 的设备（如部分空调伴侣）改走小米云 MIoT 属性读写，需有效 OAuth 令牌。不支持蓝牙单点、红外、虚拟设备。OAuth、证书签发、mTLS、设备同步已用真实账号与中枢验证；云端兜底已用真实空调伴侣验证读写。 |
+| 小米米家 | 中枢本地：MIPS TLV + mTLS MQTT 5 + mDNS + `proxy/*`；Wi-Fi 设备 miIO 局域网直连（UDP 54321）；云端兜底：MIoT 属性 `get`/`set` | 有中枢网关时 `specV2Access=true` 的设备走本地读写与推送；没有中枢网关或设备不支持中枢直连时进入云端模式，其中云端下发了局域网 IP 与 token 的 Wi-Fi 设备优先走 miIO 本地读写（无需网关），其余走小米云 MIoT 属性读写。miIO 已在本机对真实 Wi-Fi 开关完成握手与属性读取验证，不可达或超时的设备自动回退云端。不支持蓝牙单点、红外、虚拟设备。OAuth、证书签发、mTLS、设备同步已用真实账号与中枢验证；云端兜底已用真实空调伴侣验证读写。 |
 | 美的美居 | M-Smart v3：TCP 6444 握手（0x8370 帧）、AES-256-CBC 会话、5a5a 数据包 | 已实现空调 AC、电热水器 E2、燃气热水器 E3 的协议与适配器。真实设备验证到连接与状态读取（AC、E2），写控制与 E3 尚未真机验证。检测到 TLS / 5a5a 新固件通道时明确报 `Unsupported`（仅云控，未实现）。 |
 | 格力+ | UDP 7000：V1 AES-ECB / V2 AES-GCM，扫描、轮询、控制、`bind` | 云登录与设备列表拉取已用真实账号验证，局域网扫描能解析回包；V2 `bind`、轮询与真机控制仅有 Mock / 协议层验证，尚未真机验证。新固件关闭 UDP 7000（仅云 MQTT）时本地不可控。 |
 | IPC 摄像头 | `dwell-camera`：ONVIF / RTSP / GB/T 28181（平台侧） | **仅协议栈与回环测试，未用真实摄像头验证。** 支持 H.264 直出 fMP4 预览与 60 秒分段录像、ONVIF 抓图/云台/预置位/PullPoint、RTSP PCMU 对讲、国标注册与报警通知；H.265 需主机安装 ffmpeg 转码；不含 NVR 整机、按时间段检索录像、国标语音广播与订阅式通知。 |
@@ -130,10 +130,10 @@ cd hub && ./target/release/dwelld --config hub.json
 
 ### 飞牛 OS 安装与版本发布
 
-- **应用包**：`scripts/build-fnos.sh` 用官方 `fnpack` 构建标准 `dist/dwellhub_<版本>_x86.fpk`（外层含 `app.tgz`、`cmd/`、`config/`、`wizard/`、`manifest`）。包内 `dwelld` 以 **x86_64-unknown-linux-musl 静态链接**（`static-pie`，不依赖目标机 glibc 版本，构建需要 `musl-gcc` 与对应 Rust 标准库，可用 `DWELL_MUSL_CC` 指定编译器）；构建脚本优先用 `DWELL_FNPACK` 或 PATH 中的 `fnpack`，都没有时自动下载并校验 fnpack 1.3.3。fnOS 应用中心版本为 `YYYYMMDD.当日第几次修改`（本版 `20270101.11`）：官方 fnpack 1.3.3 只接受三段整数，构建时先写入占位版本，打包后回填外层 manifest；应用内展示版本为四位 `2027.01.01.11`。安装后由 `cmd/main` 守护 `dwelld`，数据位于应用数据目录（`TRIM_PKGVAR`）；卸载会停止服务并彻底清空全部应用数据，`uninstall_init` 与 `uninstall_callback` 双重清理，重新安装为全新状态。
+- **应用包**：`scripts/build-fnos.sh` 用官方 `fnpack` 构建标准 `dist/dwellhub_<版本>_x86.fpk`（外层含 `app.tgz`、`cmd/`、`config/`、`wizard/`、`manifest`）。包内 `dwelld` 以 **x86_64-unknown-linux-musl 静态链接**（`static-pie`，不依赖目标机 glibc 版本，构建需要 `musl-gcc` 与对应 Rust 标准库，可用 `DWELL_MUSL_CC` 指定编译器）；构建脚本优先用 `DWELL_FNPACK` 或 PATH 中的 `fnpack`，都没有时自动下载并校验 fnpack 1.3.3。fnOS 应用中心版本为 `YYYYMMDD.当日第几次修改`（本版 `20270101.12`）：官方 fnpack 1.3.3 只接受三段整数，构建时先写入占位版本，打包后回填外层 manifest；应用内展示版本为四位 `2027.01.01.12`。安装后由 `cmd/main` 守护 `dwelld`，数据位于应用数据目录（`TRIM_PKGVAR`）；卸载会停止服务并彻底清空全部应用数据，`uninstall_init` 与 `uninstall_callback` 双重清理，重新安装为全新状态。
 - **飞牛账号认证**：应用声明 `gatewayPrefix=/app/dwellhub`、`gatewaySocket=app.sock`、`allUsers=true`，由飞牛统一网关校验登录态并注入 `X-Trim-*` 身份头，应用不保存飞牛密码、也不提供独立注册登录。管理员在页面「家庭管理 → 飞牛成员权限」或 `PUT /api/v1/access` 设置普通成员策略；默认只读。只有显式设置 `DWELL_FNOS_BIND` 时才改回 TCP 监听。
-- **版本号**：`年份.月份.日.第几次修改`，如 `2027.01.01.11`。Cargo 写作 `2027.1.1+11`，`dwelld --version`、`/api/v1/health` 与页面展示统一为四位格式。
-- **发布**：先在 `CHANGELOG.md` 顶部写 `## [新版本号] - 日期` 说明，改 `hub/Cargo.toml` 的 workspace 版本，提交后执行 `GITHUB_TOKEN=… scripts/release.sh`。脚本会上传 `dwell-hub-<版本>-linux-x86_64.tar.gz`、`.sha256`、`.fpk`、`.sha256`，把 CHANGELOG 小节作为 Release 说明；新版本上传成功后会删除其它旧 Release 和旧 `v*` 标签，只保留最新版本。
+- **版本号**：`年份.月份.日.第几次修改`，如 `2027.01.01.12`。Cargo 写作 `2027.1.1+12`，`dwelld --version`、`/api/v1/health` 与页面展示统一为四位格式。
+- **发布**：先在 `CHANGELOG.md` 顶部写 `## [新版本号] - 日期` 说明，改 `hub/Cargo.toml` 的 workspace 版本，提交后执行 `GITHUB_TOKEN=… scripts/release.sh`。脚本会上传 `dwell-hub-<版本>-linux-x86_64.tar.gz`、`.sha256`、`.fpk`、`.sha256`，把 CHANGELOG 小节作为 Release 说明；新版本上传成功后会删除同一天更早的 Release 与 `v*` 标签（同一天多次发布只保留最新一次），不同天的历史版本继续保留。
 - **自动更新**：默认开启，启动 20 秒后首次检查、此后每 6 小时一次；发现新版本自动下载、校验 SHA-256、替换二进制与前端资源并重启（飞牛包内以退出码 75 通知守护进程拉起）。GitHub API 匿名限流时回退到 `releases/latest` 跳转与原始 `CHANGELOG.md`。
 
 ## 5. 目录结构

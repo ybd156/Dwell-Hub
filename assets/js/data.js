@@ -224,6 +224,15 @@
     return '<svg class="ic ' + (cls || '') + '" aria-hidden="true"><use href="#i-' + name + '"></use></svg>';
   }
 
+  /* 统一品牌标记：松绿底、米白小屋、琥珀窗（与飞牛应用图标同款） */
+  function brandMark(cls) {
+    return '<span class="brand-mark ' + (cls || '') + '" aria-hidden="true">'
+      + '<svg viewBox="0 0 48 48" focusable="false">'
+      + '<path fill="#FFF9EC" d="M24 6.5 43 23.5h-6.2V41H28V30h-8v11H11.2V23.5H5Z"/>'
+      + '<rect x="13.6" y="27" width="4.2" height="4.2" rx=".6" fill="#F2A03D"/>'
+      + '</svg></span>';
+  }
+
   function ecoBadge(ecoId, cls) {
     var e = eco(ecoId);
     return '<span class="eco-badge ' + (cls || '') + '" style="--eco:' + e.color + ';--eco-bg:' + e.bg + '">' + e.short + '</span>';
@@ -237,6 +246,6 @@
     summaryOf: summaryOf, ecoCounts: ecoCounts, ecoDeviceCount: ecoDeviceCount,
     toggleDevice: toggleDevice, runScene: runScene, setSecurity: setSecurity, toggleAutomation: toggleAutomation,
     markRead: markRead, markAllRead: markAllRead, unreadCount: unreadCount, syncEco: syncEco,
-    nowParts: nowParts, ic: ic, ecoBadge: ecoBadge
+    nowParts: nowParts, ic: ic, ecoBadge: ecoBadge, brandMark: brandMark
   };
 })();

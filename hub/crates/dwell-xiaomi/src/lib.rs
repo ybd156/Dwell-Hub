@@ -16,6 +16,7 @@ pub mod cloud;
 pub mod discovery;
 pub mod error;
 pub mod frame;
+mod miio;
 pub mod mock;
 pub mod profile;
 pub mod transport;
@@ -24,5 +25,6 @@ pub use adapter::{XiaomiAdapter, XiaomiCloudDevice, XiaomiConfig, XiaomiCredenti
 pub use cloud::{CloudToken, XiaomiCloudConfig};
 pub use discovery::{discover_hubs, parse_profile, DiscoveredHub, HubProfile};
 pub use error::MipsError;
+pub use miio::{MiioClient, MiioError};
 pub use frame::{MipsFrame, RequestIdGen};
 pub use profile::{builtin_profiles, CapabilityBinding, DeviceProfile, EnumPair, ValueTransform};
