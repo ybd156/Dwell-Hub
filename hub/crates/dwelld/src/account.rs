@@ -803,6 +803,14 @@ struct PendingOAuth {
     state: String,
     region: String,
     created_at_ms: i64,
+    /// 发起授权时实际使用的 OAuth 参数。换令牌必须与授权请求逐字一致，
+    /// 否则小米返回 96002 invalid request；旧流程没有这些字段，按兼容逻辑回退。
+    #[serde(default)]
+    client_id: Option<String>,
+    #[serde(default)]
+    redirect_uri: Option<String>,
+    #[serde(default)]
+    device_id: Option<String>,
 }
 
 fn secret_text(store: &Store, name: &str) -> Result<Option<String>, AppError> {
@@ -835,6 +843,7 @@ fn xiaomi_device_id(store: &Store) -> Result<String, AppError> {
     if let Some(existing) = store.get_setting(XIAOMI_DEVICE_ID_KEY).map_err(persist_err)? {
         if let Some(fixed) = normalize(&existing) {
             if fixed != existing {
+                store.set_setting("account:xiaomi:device_id_legacy", &existing).map_err(persist_err)?;
                 store.set_setting(XIAOMI_DEVICE_ID_KEY, &fixed).map_err(persist_err)?;
             }
             return Ok(fixed);
@@ -893,6 +902,9 @@ pub async fn start_xiaomi_oauth(
         state: state.clone(),
         region,
         created_at_ms: now_ms(),
+        client_id: Some(opts.client_id.clone()),
+        redirect_uri: Some(opts.redirect_uri.clone()),
+        device_id: Some(opts.device_id.clone()),
     };
     let json = serde_json::to_string(&flow)
         .map_err(|e| AppError::Persist(format!("序列化 OAuth 流程失败：{e}")))?;
@@ -998,7 +1010,25 @@ pub async fn complete_xiaomi_oauth(
         return Err(AppError::Invalid("回调地址中没有授权码 code".into()));
     }
 
-    let opts = xiaomi_options(store)?;
+    let mut opts = xiaomi_options(store)?;
+    // 换令牌必须沿用发起授权时的同一组 client_id / redirect_uri / device_id。
+    // 新流程直接取保存值；旧流程（升级前生成）缺字段时，用迁移时保留的旧设备标识。
+    if let Some(f) = flow.as_ref() {
+        if let Some(v) = f.client_id.as_deref().filter(|v| !v.is_empty()) {
+            opts.client_id = v.to_string();
+        }
+        if let Some(v) = f.redirect_uri.as_deref().filter(|v| !v.is_empty()) {
+            opts.redirect_uri = v.to_string();
+        }
+        if let Some(v) = f.device_id.as_deref().filter(|v| !v.is_empty()) {
+            opts.device_id = v.to_string();
+        } else if let Some(legacy) = store.get_setting("account:xiaomi:device_id_legacy").map_err(persist_err)? {
+            if !legacy.trim().is_empty() {
+                opts.device_id = legacy;
+            }
+        }
+    }
+    tracing::info!(eco = "xiaomi", device_id = %opts.device_id, redirect_uri = %opts.redirect_uri, "小米 OAuth 换取令牌");
     let oauth = XiaomiOAuthClient::new(opts.clone());
     let token = oauth
         .exchange_code(&code)

@@ -65,7 +65,7 @@ cargo build -p dwelld
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/health` | `{"status":"ok","version":"2027.01.01.18","uptime_ms":…,"backend_ok":true,"simulated":false}`；`version` 为展示版本（年份.月份.日.第几次修改）；`--sim` 启动时 `simulated:true`，前端据此显示“模拟中枢 · 模拟设备（非真机）” |
+| GET | `/health` | `{"status":"ok","version":"2027.01.01.19","uptime_ms":…,"backend_ok":true,"simulated":false}`；`version` 为展示版本（年份.月份.日.第几次修改）；`--sim` 启动时 `simulated:true`，前端据此显示“模拟中枢 · 模拟设备（非真机）” |
 | GET · POST | `/setup`、`/setup/complete` | 首次配置引导：`{needs_setup,completed,simulated,version,home,devices,accounts,cameras,auto_update,platform,data_dir}`；只有未完成引导且无设备/账号/摄像头时才 `needs_setup:true`。`complete` 提交 `{home_name,timezone,auto_update}`，写入 `setup.completed`、`home.profile`、`update.config` 并广播 `app_changed` |
 | GET | `/update` | 更新状态 `{current_version,latest_version,available,auto_update,repo,source,source_name,sources,active_source,release_url,notes,published_at,checked_at_ms,downloading,downloaded_bytes,total_bytes,last_error,applied_version,restart_required}`；`sources` 为内置线路表 `{id,name,note,kind}`，`active_source` 为上次实际使用的线路名 |
 | POST | `/update/check` | 立即联网检查 GitHub Releases：`auto` 依次尝试 gh-proxy.org → gh-proxy.com → GitHub 官方，指定线路只走该线路；API 失败或限流时回退 `releases/latest` 网页跳转与 `CHANGELOG.md`；结果写入状态并返回 |
