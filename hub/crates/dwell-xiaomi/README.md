@@ -1,7 +1,8 @@
-# dwell-xiaomi — 小米中枢网关本地 MIPS 协议栈 + 栖居 `Adapter` 实现
+# dwell-xiaomi — 小米中枢网关本地 MIPS 协议栈 + 云端 MIoT 属性兜底 + 栖居 `Adapter` 实现
 
-`dwell-xiaomi` 让栖居（Dwell-Hub）不经小米云、直接通过局域网内的**小米中枢网关**（mTLS + MQTT 5 + MIPS TLV 帧）
+`dwell-xiaomi` 让栖居（Dwell-Hub）通过局域网内的**小米中枢网关**（mTLS + MQTT 5 + MIPS TLV 帧）
 读取设备列表、读/写设备属性、接收属性推送，并把它们翻译成 `dwell-core` 的统一设备模型（`Eco::Mijia`、`proto = "mips"`）。
+`specV2Access=true` 的设备走中枢本地 `proxy/get` / `proxy/rpcReq`；`specV2Access=false` 的设备（如部分空调伴侣）由 `cloud.rs` 走小米云 `/app/v2/miotspec/prop/{get,set}` 读写兜底。
 
 > **验证范围**：本 crate 的协议实现依据公开文档、开源客户端与 MIoT spec 编写，离线测试基于 `MockHub`；OAuth、证书签发、mTLS 连接、设备列表与属性读取已在真实中枢上验证，但不同固件与型号仍有差异，未核实处在源码中以 `// UNVERIFIED:` 标注。
 > `MockHub` 通过只说明本 crate 的客户端/服务端两侧自洽，不等于真机可用。所有未核实处在源码中以 `// UNVERIFIED:` 标注，
@@ -321,17 +322,17 @@ mDNS 发现说明：`discover_hubs` 用 `mdns-sd` 库做主动浏览（带超时
 ## 5. 限制与不支持
 
 - **证书续签**：见上节，需调用方自行完成并重建适配器。
-- **不支持**：蓝牙单点/蓝牙 Mesh 直连设备（只能经中枢代理）、红外设备、虚拟设备/云 API 专有能力（本 crate 不走云端）。
+- **不支持**：蓝牙单点/蓝牙 Mesh 直连设备（只能经中枢代理）、红外设备、虚拟设备。云端只用于 `specV2Access=false` 设备的 MIoT 属性读写兜底，不调用其它云 API。
 - **米家 App 场景**：`proxy/getMijiaActionGroupList` / `execMijiaActionGroup` 只提供列表与执行接口（`scenes()` / `exec_scene()`），
   不解析场景内容、不把场景映射为栖居自动化；且米家 App 里"仅在本地/云端"的场景是否都下发到中枢、场景 id 语义均未核实。
 - **`proxy/rpcReq` action**：协议已记录但未封装为 `Adapter` 能力（当前只做 `set_properties` 写属性）。
 - **设备事件推送**（`.../event/<siid>.<eiid>`）：只记录 debug 日志，不映射到统一模型。
 - **只读属性**（门窗传感器 `open`/`battery`）只随初始读取与推送更新，不能作为 command 目标（返回 `Unsupported`）。
 - **初始读取**只读 `online && specV2Access && 有 profile` 的设备的全部绑定属性，单设备串行、间隔 ≥0.1s；无 profile 的未知型号只等推送。
-- **真机核对**：真实中枢 `proxy/getDevList` 的 MIPS 回复 payload 记录不带结尾 NUL，`frame.rs` 已按“可选 NUL”解码；`xiaomi.gateway.hub1` 网关自身会被过滤并发送 `DeviceRemoved` 清理旧条目。部分空调伴侣类设备（如 `lumi.acpartner.mcn02`）`specV2Access=false`，不会被轮询/控制（前端显示“状态未知”），需旧版 miIO 协议才能接入。
+- **真机核对**：真实中枢 `proxy/getDevList` 的 MIPS 回复 payload 记录不带结尾 NUL，`frame.rs` 已按“可选 NUL”解码；`xiaomi.gateway.hub1` 网关自身会被过滤并发送 `DeviceRemoved` 清理旧条目。部分空调伴侣类设备（如 `lumi.acpartner.mcn02`）`specV2Access=false`，中枢拒绝代发本地请求，改由云端 MIoT 属性读写兜底；未配置云端令牌时才会停在“状态未知”。
 - **单设备属性读**：同一设备串行，不同设备并行；没有实现分页（协议本身整表返回）。
 - **固件版本与网络位置**：`read_device_info` 只读 `siid=1/piid=4`（Device Information → Firmware Revision）；在线且 `specV2Access=true` 的设备走中枢 `proxy/get`，离线或旧款（如 `lumi.acpartner.mcn02`）改走云端 `get_prop` 兜底，可读到设备固件版本号（离线设备由云端返回）。米家设备不向局域网暴露自身 IP，快照里 `ip` 为空、`gateway_ip` 为中枢地址。
-- **真机验证范围**：已用真实账号 + 真中枢验证 OAuth、证书签发、mTLS 连接、`getDevList`、属性推送与初始读取；真实设备写控制命令尚未逐项实测。组播被禁、中枢固件方法名/字段差异仍可能导致其他环境失败；单元/集成测试仍基于 `MockHub`。
+- **真机验证范围**：已用真实账号 + 真中枢验证 OAuth、证书签发、mTLS 连接、`getDevList`、属性推送与初始读取；云端兜底已对真实空调伴侣验证属性读写；其余真实设备写控制命令尚未逐项实测。组播被禁、中枢固件方法名/字段差异仍可能导致其他环境失败；单元/集成测试仍基于 `MockHub`。
 
 ---
 
