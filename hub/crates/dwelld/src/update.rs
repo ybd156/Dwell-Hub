@@ -156,6 +156,12 @@ struct Inner {
     asset_url: Option<String>,
     sha_url: Option<String>,
     asset_name: Option<String>,
+    /// fnOS 官方应用包（.fpk）及校验文件；仅在发布资产中存在时填写。
+    fpk_url: Option<String>,
+    fpk_sha_url: Option<String>,
+    fpk_name: Option<String>,
+    /// `appcenter`：由飞牛应用中心安装 fpk；`binary`：直接替换二进制与静态资源。
+    install_mode: &'static str,
     active_source_id: Option<String>,
 }
 
@@ -189,6 +195,11 @@ impl UpdateManager {
         let mut status = UpdateStatus::default();
         status.auto_update = auto_update;
         status.repo = repo.clone();
+        let on_fnos = std::env::var("DWELL_PLATFORM").map(|v| v == "fnos").unwrap_or(false)
+            || std::env::var("DWELL_FNOS_MANIFEST").map(|v| !v.trim().is_empty()).unwrap_or(false)
+            || Path::new("/var/apps/dwellhub/manifest").is_file();
+        let install_mode: &'static str = if on_fnos { "appcenter" } else { "binary" };
+        status.install_mode = install_mode.to_string();
         let valid = source
             .as_deref()
             .filter(|id| dwell_api::update_sources().iter().any(|s| s.id == *id))
@@ -206,6 +217,10 @@ impl UpdateManager {
                 asset_url: None,
                 sha_url: None,
                 asset_name: None,
+                fpk_url: None,
+                fpk_sha_url: None,
+                fpk_name: None,
+                install_mode,
                 active_source_id: None,
             }),
             apply_lock: AsyncMutex::new(()),
@@ -306,6 +321,9 @@ impl UpdateManager {
                 g.asset_url = None;
                 g.sha_url = None;
                 g.asset_name = None;
+                g.fpk_url = None;
+                g.fpk_sha_url = None;
+                g.fpk_name = None;
                 return Ok(None);
             }
             return Err("HTTP 404".to_string());
@@ -337,26 +355,38 @@ impl UpdateManager {
         let mut asset_url = None;
         let mut sha_url = None;
         let mut asset_name = None;
+        let mut fpk_url = None;
+        let mut fpk_sha_url = None;
+        let mut fpk_name = None;
         if let Some(assets) = body.get("assets").and_then(|v| v.as_array()) {
+            let sha_for = |name: &str| -> Option<String> {
+                let sha_name = format!("{name}.sha256");
+                assets.iter().find_map(|s| {
+                    let n = s.get("name").and_then(|v| v.as_str())?;
+                    if n == sha_name {
+                        s.get("browser_download_url")
+                            .and_then(|v| v.as_str())
+                            .map(String::from)
+                    } else {
+                        None
+                    }
+                })
+            };
             for a in assets {
                 let name = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                if name.starts_with("dwell-hub-") && name.ends_with("-linux-x86_64.tar.gz") {
+                if asset_url.is_none() && name.starts_with("dwell-hub-") && name.ends_with("-linux-x86_64.tar.gz") {
                     if let Some(u) = a.get("browser_download_url").and_then(|v| v.as_str()) {
                         asset_url = Some(u.to_string());
                         asset_name = Some(name.to_string());
-                        let sha_name = format!("{name}.sha256");
-                        sha_url = assets.iter().find_map(|s| {
-                            let n = s.get("name").and_then(|v| v.as_str())?;
-                            if n == sha_name {
-                                s.get("browser_download_url")
-                                    .and_then(|v| v.as_str())
-                                    .map(String::from)
-                            } else {
-                                None
-                            }
-                        });
+                        sha_url = sha_for(name);
                     }
-                    break;
+                }
+                if fpk_url.is_none() && name.starts_with("dwellhub_") && name.ends_with("_x86.fpk") {
+                    if let Some(u) = a.get("browser_download_url").and_then(|v| v.as_str()) {
+                        fpk_url = Some(u.to_string());
+                        fpk_name = Some(name.to_string());
+                        fpk_sha_url = sha_for(name);
+                    }
                 }
             }
         }
@@ -376,6 +406,9 @@ impl UpdateManager {
         g.asset_url = asset_url;
         g.sha_url = sha_url;
         g.asset_name = asset_name;
+        g.fpk_url = fpk_url;
+        g.fpk_sha_url = fpk_sha_url;
+        g.fpk_name = fpk_name;
         Ok(Some(g.status.clone()))
     }
 
@@ -425,6 +458,9 @@ impl UpdateManager {
         g.asset_url = Some(format!("{base}/{asset_name}"));
         g.sha_url = Some(format!("{base}/{asset_name}.sha256"));
         g.asset_name = Some(asset_name);
+        g.fpk_url = None;
+        g.fpk_sha_url = None;
+        g.fpk_name = None;
         Some(g.status.clone())
     }
 
@@ -504,18 +540,33 @@ impl UpdateManager {
         if self.inner.lock().unwrap().asset_url.is_none() {
             self.check().await;
         }
-        let (asset_url, sha_url, asset_name, version) = {
+        let (asset_url, sha_url, asset_name, version, use_appcenter) = {
             let g = self.inner.lock().unwrap();
-            (
-                g.asset_url.clone(),
-                g.sha_url.clone(),
-                g.asset_name.clone(),
-                g.status.latest_version.clone(),
-            )
+            let appcenter = g.install_mode == "appcenter" && g.fpk_url.is_some();
+            if appcenter {
+                (
+                    g.fpk_url.clone(),
+                    g.fpk_sha_url.clone(),
+                    g.fpk_name.clone(),
+                    g.status.latest_version.clone(),
+                    true,
+                )
+            } else {
+                (
+                    g.asset_url.clone(),
+                    g.sha_url.clone(),
+                    g.asset_name.clone(),
+                    g.status.latest_version.clone(),
+                    false,
+                )
+            }
         };
         let (Some(asset_url), Some(asset_name), Some(version)) = (asset_url, asset_name, version) else {
             return Err("当前没有可安装的新版本，请先检查更新".to_string());
         };
+        if use_appcenter && sha_url.is_none() {
+            return Err("fnOS 应用包缺少 SHA-256 校验文件，已拒绝安装".to_string());
+        }
         if !self.inner.lock().unwrap().status.available {
             return Err("当前已是最新版本".to_string());
         }
@@ -602,6 +653,32 @@ impl UpdateManager {
             return Err(msg);
         }
         info!(version = %version, sha256 = %actual, "更新包下载并校验通过");
+        if use_appcenter {
+            // 飞牛 fnOS 官方流程：把校验通过的 fpk 交给应用中心命令行安装/升级，
+            // 应用中心会更新自身记录的版本号、替换安装目录并负责重启。
+            self.inner.lock().unwrap().status.stage = "installing".into();
+            if let Err(e) = install_fnos_fpk(&pkg_path).await {
+                let msg = format!("调用飞牛应用中心安装 fpk 失败：{e}");
+                self.finish_download(false, 0, 0);
+                self.set_error(msg.clone());
+                return Err(msg);
+            }
+            info!(version = %version, "fnOS 应用中心已完成 fpk 安装");
+            let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("dwelld"));
+            let status = {
+                let mut g = self.inner.lock().unwrap();
+                g.status.downloading = false;
+                g.status.stage = "restarting".into();
+                g.status.available = false;
+                g.status.applied_version = Some(version.clone());
+                g.status.restart_required = true;
+                g.status.last_error = None;
+                g.status.clone()
+            };
+            // 如果应用中心没有结束旧进程，这里再请求一次重启，确保新安装的程序接管。
+            self.schedule_restart(exe);
+            return Ok(status);
+        }
         self.inner.lock().unwrap().status.stage = "extracting".into();
 
         // 解包到数据目录内的暂存区
@@ -860,6 +937,59 @@ impl UpdateManager {
                 Err(e) => warn!(error = %e, exe = %exe.display(), "拉起新进程失败，请手动重启 dwelld"),
             }
         });
+    }
+}
+
+/// 调用飞牛官方 `appcenter-cli install-fpk <路径>` 安装或升级应用包。
+/// 命令由设备上的应用中心提供，安装后应用中心记录的版本、程序、前端资源与 manifest 会一起更新。
+async fn install_fnos_fpk(pkg: &Path) -> Result<(), String> {
+    let cli = std::env::var("DWELL_APPCENTER_CLI")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            ["/usr/trim/bin/appcenter-cli", "/usr/local/bin/appcenter-cli", "/usr/bin/appcenter-cli"]
+                .into_iter()
+                .find(|p| Path::new(p).is_file())
+                .map(String::from)
+        })
+        .unwrap_or_else(|| "appcenter-cli".to_string());
+    let pkg_path = pkg.to_path_buf();
+    let cli_for_log = cli.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        std::process::Command::new(&cli)
+            .arg("install-fpk")
+            .arg(&pkg_path)
+            .output()
+    })
+    .await;
+    match result {
+        Ok(Ok(out)) if out.status.success() => {
+            let text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let text = text.trim();
+            if !text.is_empty() {
+                info!(cli = %cli_for_log, output = %text.chars().take(500).collect::<String>(), "appcenter-cli 输出");
+            }
+            Ok(())
+        }
+        Ok(Ok(out)) => {
+            let text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            Err(format!(
+                "appcenter-cli 退出码 {}：{}",
+                out.status.code().map(|c| c.to_string()).unwrap_or_else(|| "未知".into()),
+                text.trim().chars().take(400).collect::<String>()
+            ))
+        }
+        Ok(Err(e)) => Err(format!("无法执行 {cli_for_log}：{e}")),
+        Err(e) => Err(format!("安装任务异常：{e}")),
     }
 }
 

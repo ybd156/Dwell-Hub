@@ -391,8 +391,8 @@
       case 'downloading': return '正在下载更新包 ' + fmtBytes(u.downloaded_bytes) + (u.total_bytes ? ' / ' + fmtBytes(u.total_bytes) + '（' + pct + '%）' : '');
       case 'verifying': return '下载完成，正在校验更新包…';
       case 'extracting': return '校验通过，正在解包…';
-      case 'installing': return '正在替换程序与前端资源…';
-      case 'restarting': return '安装完成，正在重启家庭中枢…';
+      case 'installing': return u.install_mode === 'appcenter' ? '正在交给飞牛应用中心安装新版本…' : '正在替换程序与前端资源…';
+      case 'restarting': return u.install_mode === 'appcenter' ? '应用中心安装完成，正在重启家庭中枢…' : '安装完成，正在重启家庭中枢…';
       default: return u.downloading ? ('正在下载更新包 ' + fmtBytes(u.downloaded_bytes)) : '正在准备更新…';
     }
   }
@@ -445,7 +445,7 @@
       + '</div>'
       + '<div class="info-card"><div class="info-row"><span>自动更新</span><button class="sw' + (u.auto_update ? ' on' : '') + '" data-ob-act="auto" role="switch" aria-checked="' + (!!u.auto_update) + '" aria-label="自动更新"' + (busy ? ' disabled' : '') + '></button></div>'
       + '<div class="info-row"><span>更新内容</span><b>' + (u.auto_update ? '发现新版本后自动下载安装' : '仅提示，由你手动更新') + '</b></div>'
-      + '<div class="info-row"><span>生效方式</span><b>替换程序与前端资源后自动重启</b></div></div>';
+      + '<div class="info-row"><span>生效方式</span><b>' + (u.install_mode === 'appcenter' ? '下载并校验 fpk，由飞牛应用中心安装并重启（应用中心版本同步更新）' : '替换程序与前端资源后自动重启') + '</b></div></div>';
 
     if (u.available && u.notes) {
       html += '<div class="sec-head" style="margin-top:18px"><h2 class="sec-title" style="font-size:15px">新版本 v' + esc(u.latest_version) + ' 说明</h2>' + (u.published_at ? '<span class="sec-note">' + esc(String(u.published_at).slice(0, 10)) + '</span>' : '') + '</div>'

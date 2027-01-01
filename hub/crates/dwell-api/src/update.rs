@@ -120,6 +120,13 @@ pub struct UpdateStatus {
     pub applied_version: Option<String>,
     /// 是否已替换文件、需要重启生效。
     pub restart_required: bool,
+    /// 安装方式：`binary` 直接替换程序与前端资源；`appcenter` 在飞牛 fnOS 上交给官方应用中心安装 fpk。
+    #[serde(default = "default_install_mode")]
+    pub install_mode: String,
+}
+
+fn default_install_mode() -> String {
+    "binary".to_string()
 }
 
 fn default_source_id() -> String {
@@ -156,6 +163,7 @@ impl Default for UpdateStatus {
             last_error: None,
             applied_version: None,
             restart_required: false,
+            install_mode: default_install_mode(),
         }
     }
 }
