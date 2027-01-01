@@ -1,7 +1,7 @@
 appname = dwellhub
-version = 20270101.9
+version = 20270101.10
 display_name = 栖居
-desc = 本地优先的全屋智能中枢：设备控制、场景与自动化、安防、消息，以及小米米家、格力+、美的美居与 ONVIF / RTSP / GB/T 28181 摄像头接入。<br /><br />· <strong>飞牛统一账号</strong>：接入飞牛 OS 统一网关，管理员与普通成员用各自飞牛账号登录，成员权限可设为禁止访问 / 只读 / 可控制设备；<br />· <strong>多生态绑定</strong>：在应用内扫码或登录绑定小米、格力、美的账号；<br />· <strong>摄像头</strong>：实时预览、录像、云台、对讲与移动侦测；<br />· <strong>在线更新</strong>：版本号按「年份.月份.日.第几次修改」，每次更新附版本说明，可开启自动更新。
+desc = 家庭局域网内的智能家居中枢：接入小米米家、格力、美的设备与 ONVIF / RTSP / GB28181 摄像头，提供场景自动化、安防消息和在线更新。
 source = thirdparty
 platform = x86
 maintainer = ybd156
@@ -14,4 +14,4 @@ desktop_applaunchname = dwellhub.main
 ctl_stop = true
 checkport = false
 disable_authorization_path = false
-changelog = 20270101.9 更新进度实时显示；待接入设备补 IP 即接入；小米 OAuth 链接每次打开重新生成；系统更新页兼容 fnOS 应用中心版本号。
+changelog = 20270101.10 修复小米授权回调提示已过期的问题；精简应用介绍文案。

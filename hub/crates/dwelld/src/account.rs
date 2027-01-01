@@ -939,25 +939,36 @@ pub async fn complete_xiaomi_oauth(
     if raw.is_empty() {
         return Err(AppError::Invalid("缺少授权码 code".into()));
     }
-    let flow_json = store
-        .get_setting(XIAOMI_FLOW_KEY)
-        .map_err(persist_err)?
-        .ok_or_else(|| AppError::Invalid("没有进行中的小米授权流程，请重新生成授权链接".into()))?;
-    let flow: PendingOAuth = serde_json::from_str(&flow_json)
-        .map_err(|e| AppError::Persist(format!("OAuth 流程数据损坏：{e}")))?;
-    if now_ms() - flow.created_at_ms > OAUTH_FLOW_TTL_MS {
-        return Err(AppError::Invalid("小米授权流程已过期，请重新生成授权链接".into()));
-    }
-    if let Some(fid) = req.flow_id.as_deref().filter(|s| !s.trim().is_empty()) {
-        if fid != flow.flow_id {
-            return Err(AppError::Invalid("授权流程 ID 不匹配，请重新生成授权链接".into()));
-        }
-    }
     let (code, url_state) = parse_oauth_input(raw);
     let state = req.state.clone().or(url_state);
-    if let Some(state) = state.as_deref().filter(|s| !s.is_empty()) {
-        if state != flow.state {
-            return Err(AppError::Invalid("OAuth state 校验失败，请重新发起授权".into()));
+    let flow: Option<PendingOAuth> = match store.get_setting(XIAOMI_FLOW_KEY).map_err(persist_err)? {
+        Some(json) => Some(serde_json::from_str(&json)
+            .map_err(|e| AppError::Persist(format!("OAuth 流程数据损坏：{e}")))?),
+        None => None,
+    };
+    if let Some(fid) = req.flow_id.as_deref().filter(|s| !s.trim().is_empty()) {
+        match flow.as_ref() {
+            Some(f) if fid == f.flow_id => {}
+            _ => return Err(AppError::Invalid("授权流程 ID 不匹配，请重新生成授权链接".into())),
+        }
+    }
+    // state 是由本机 device_id 确定性生成的；即使页面停留较久导致流程记录过期，
+    // 只要小米回调带回的 state 与本机一致，仍可安全完成这次授权。
+    let expected_state = xiaomi::oauth_state(&xiaomi_device_id(store)?);
+    let state_value = state.as_deref().filter(|s| !s.is_empty());
+    let flow_fresh = flow
+        .as_ref()
+        .is_some_and(|f| now_ms() - f.created_at_ms <= OAUTH_FLOW_TTL_MS);
+    if flow_fresh {
+        if let Some(s) = state_value {
+            if s != flow.as_ref().map(|f| f.state.as_str()).unwrap_or("") {
+                return Err(AppError::Invalid("OAuth state 校验失败，请重新发起授权".into()));
+            }
+        }
+    } else {
+        match state_value {
+            Some(s) if s == expected_state => {}
+            _ => return Err(AppError::Invalid("小米授权流程已过期，请重新生成授权链接".into())),
         }
     }
     if code.is_empty() {
@@ -2330,6 +2341,14 @@ mod tests {
         }).await;
         assert!(bad.is_err());
         assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+        // 页面停留超过 15 分钟导致流程记录过期：回调 state 仍与本机一致时允许完成。
+        let mut stale: PendingOAuth =
+            serde_json::from_str(&store.get_setting(XIAOMI_FLOW_KEY).unwrap().unwrap()).unwrap();
+        stale.created_at_ms = now_ms() - OAUTH_FLOW_TTL_MS - 1000;
+        store
+            .set_setting(XIAOMI_FLOW_KEY, &serde_json::to_string(&stale).unwrap())
+            .unwrap();
 
         // 粘贴完整回调 URL；显式给出不可达的本机中枢 IP → 凭证落盘、返回待补全中枢 IP。
         let callback = format!("http://127.0.0.1:8787/api/v1/accounts/xiaomi/oauth/callback?code=mock-code&state={}", start.state);
