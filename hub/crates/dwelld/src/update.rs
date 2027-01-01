@@ -20,11 +20,143 @@ use tracing::{info, warn};
 const USER_AGENT: &str = concat!("DwellHub/", env!("CARGO_PKG_VERSION"));
 const RESTART_EXIT_CODE: i32 = 75;
 
+/// 一条更新线路。前缀为空表示直连官方；非空时把完整的 GitHub 地址拼在前缀后交给反代转发。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Route {
+    id: &'static str,
+    name: &'static str,
+    api_prefix: &'static str,
+    file_prefix: &'static str,
+    raw_prefix: &'static str,
+}
+
+const ROUTE_OFFICIAL: Route = Route {
+    id: "official",
+    name: "GitHub 官方",
+    api_prefix: "",
+    file_prefix: "",
+    raw_prefix: "",
+};
+const ROUTE_GH_PROXY_COM: Route = Route {
+    id: "ghproxy_com",
+    name: "gh-proxy.com",
+    api_prefix: "https://gh-proxy.com/",
+    file_prefix: "https://gh-proxy.com/",
+    raw_prefix: "https://gh-proxy.com/",
+};
+const ROUTE_GH_PROXY_ORG: Route = Route {
+    id: "ghproxy_org",
+    name: "gh-proxy.org",
+    api_prefix: "https://gh-proxy.org/",
+    file_prefix: "https://gh-proxy.org/",
+    raw_prefix: "https://gh-proxy.org/",
+};
+const ROUTE_GH_PROXY_NET: Route = Route {
+    id: "ghproxy_net",
+    name: "ghproxy.net",
+    api_prefix: "",
+    file_prefix: "https://ghproxy.net/",
+    raw_prefix: "https://ghproxy.net/",
+};
+
+impl Route {
+    fn api(&self, url: &str) -> String {
+        join_prefix(self.api_prefix, url)
+    }
+    fn file(&self, url: &str) -> String {
+        join_prefix(self.file_prefix, url)
+    }
+    fn raw(&self, url: &str) -> String {
+        join_prefix(self.raw_prefix, url)
+    }
+}
+
+fn join_prefix(prefix: &str, url: &str) -> String {
+    if prefix.is_empty() {
+        url.to_string()
+    } else {
+        format!("{prefix}{url}")
+    }
+}
+
+fn route_by_id(id: &str) -> Option<Route> {
+    match id {
+        "official" => Some(ROUTE_OFFICIAL),
+        "ghproxy_com" => Some(ROUTE_GH_PROXY_COM),
+        "ghproxy_org" => Some(ROUTE_GH_PROXY_ORG),
+        "ghproxy_net" => Some(ROUTE_GH_PROXY_NET),
+        _ => None,
+    }
+}
+
+/// 检查更新时尝试的线路顺序。自动模式优先国内反代，全部失败再回退官方。
+fn check_routes(source: &str) -> Vec<Route> {
+    match source {
+        "auto" => vec![ROUTE_GH_PROXY_COM, ROUTE_GH_PROXY_ORG, ROUTE_OFFICIAL],
+        "official" => vec![ROUTE_OFFICIAL],
+        "ghproxy_com" => vec![ROUTE_GH_PROXY_COM],
+        "ghproxy_org" => vec![ROUTE_GH_PROXY_ORG],
+        // ghproxy.net 不转发 GitHub API：检查版本走官方 API，下载走它的文件加速。
+        "ghproxy_net" => vec![ROUTE_GH_PROXY_NET],
+        _ => vec![ROUTE_GH_PROXY_COM, ROUTE_GH_PROXY_ORG, ROUTE_OFFICIAL],
+    }
+}
+
+/// 下载安装包时尝试的线路顺序。自动模式先走上次检查成功的线路，再依次尝试其它反代与官方。
+fn download_routes(source: &str, active_id: Option<&str>) -> Vec<Route> {
+    let mut out: Vec<Route> = Vec::new();
+    let mut push = |r: Route| {
+        if !out.iter().any(|x| x.id == r.id) {
+            out.push(r);
+        }
+    };
+    if source == "auto" {
+        if let Some(r) = active_id.and_then(route_by_id) {
+            if r.id != "official" {
+                push(r);
+            }
+        }
+        push(ROUTE_GH_PROXY_COM);
+        push(ROUTE_GH_PROXY_NET);
+        push(ROUTE_GH_PROXY_ORG);
+        push(ROUTE_OFFICIAL);
+    } else if let Some(r) = route_by_id(source) {
+        push(r);
+    } else {
+        push(ROUTE_GH_PROXY_COM);
+        push(ROUTE_GH_PROXY_ORG);
+        push(ROUTE_OFFICIAL);
+    }
+    out
+}
+
+fn source_name(id: &str) -> String {
+    dwell_api::update_sources()
+        .into_iter()
+        .find(|s| s.id == id)
+        .map(|s| s.name)
+        .unwrap_or_else(|| "智能选择（推荐）".to_string())
+}
+
+/// 把 reqwest 的错误转成面向用户的短句，不暴露内部 API 地址。
+fn friendly_net_error(action: &str, e: &reqwest::Error) -> String {
+    if e.is_timeout() {
+        format!("{action}超时")
+    } else if e.is_connect() {
+        format!("{action}失败：无法连接线路")
+    } else if e.is_decode() {
+        format!("{action}失败：响应无法解析")
+    } else {
+        format!("{action}失败：网络异常")
+    }
+}
+
 struct Inner {
     status: UpdateStatus,
     asset_url: Option<String>,
     sha_url: Option<String>,
     asset_name: Option<String>,
+    active_source_id: Option<String>,
 }
 
 pub struct UpdateManager {
@@ -38,7 +170,12 @@ pub struct UpdateManager {
 }
 
 impl UpdateManager {
-    pub fn new(data_dir: PathBuf, static_dir: Option<PathBuf>, auto_update: bool) -> Arc<Self> {
+    pub fn new(
+        data_dir: PathBuf,
+        static_dir: Option<PathBuf>,
+        auto_update: bool,
+        source: Option<String>,
+    ) -> Arc<Self> {
         let repo = std::env::var("DWELL_UPDATE_REPO")
             .ok()
             .filter(|s| !s.trim().is_empty())
@@ -52,6 +189,13 @@ impl UpdateManager {
         let mut status = UpdateStatus::default();
         status.auto_update = auto_update;
         status.repo = repo.clone();
+        let valid = source
+            .as_deref()
+            .filter(|id| dwell_api::update_sources().iter().any(|s| s.id == *id))
+            .unwrap_or("auto")
+            .to_string();
+        status.source_name = source_name(&valid);
+        status.source = valid;
         Arc::new(Self {
             http,
             repo,
@@ -62,6 +206,7 @@ impl UpdateManager {
                 asset_url: None,
                 sha_url: None,
                 asset_name: None,
+                active_source_id: None,
             }),
             apply_lock: AsyncMutex::new(()),
             restarting: AtomicBool::new(false),
@@ -80,63 +225,102 @@ impl UpdateManager {
         self.inner.lock().unwrap().status.auto_update = enabled;
     }
 
+    pub fn source(&self) -> String {
+        self.inner.lock().unwrap().status.source.clone()
+    }
+
+    /// 切换更新线路。未知线路返回错误，由 HTTP 层转成 422。
+    pub fn set_source(&self, id: &str) -> Result<(), String> {
+        let id = id.trim();
+        if !dwell_api::update_sources().iter().any(|s| s.id == id) {
+            return Err(format!("未知的更新线路：{id}"));
+        }
+        let mut g = self.inner.lock().unwrap();
+        g.status.source = id.to_string();
+        g.status.source_name = source_name(id);
+        g.status.last_error = None;
+        g.active_source_id = None;
+        g.status.active_source = None;
+        Ok(())
+    }
+
     fn set_error(&self, message: String) {
         let mut g = self.inner.lock().unwrap();
         g.status.last_error = Some(message);
         g.status.checked_at_ms = Some(dwell_core::now_ms());
     }
 
-    /// 联网检查最新版本；网络失败只记录在 `last_error`，不返回 Err。
+    /// 联网检查最新版本；按线路顺序尝试，全部失败只记录在 `last_error`，不返回 Err。
     pub async fn check(&self) -> UpdateStatus {
-        let url = format!("https://api.github.com/repos/{}/releases/latest", self.repo);
-        let resp = match self
+        let source = self.source();
+        let routes = check_routes(&source);
+        let mut errors: Vec<String> = Vec::new();
+        for route in &routes {
+            match self.check_via_api(route).await {
+                Ok(Some(st)) => return st,
+                Ok(None) => return self.status(),
+                Err(e) => errors.push(format!("{}：{}", route.name, e)),
+            }
+        }
+        // GitHub API 限流或反代不转发 API 时，改走网页版 `releases/latest` 的跳转地址。
+        for route in &routes {
+            if let Some(st) = self.check_via_web(route).await {
+                return st;
+            }
+        }
+        let detail = if errors.is_empty() {
+            "没有可用线路".to_string()
+        } else {
+            errors.join("；")
+        };
+        self.set_error(format!("检查更新失败：所有线路均不可用（{detail}）"));
+        self.status()
+    }
+
+    /// 通过一条线路的 GitHub API 读取最新 Release。
+    /// `Ok(None)` 表示官方 API 明确返回 404（仓库没有 Release），属于确定结果而非线路故障。
+    async fn check_via_api(&self, route: &Route) -> Result<Option<UpdateStatus>, String> {
+        let url = route.api(&format!(
+            "https://api.github.com/repos/{}/releases/latest",
+            self.repo
+        ));
+        let resp = self
             .http
             .get(&url)
             .header("Accept", "application/vnd.github+json")
             .send()
             .await
-        {
-            Ok(r) => r,
-            Err(e) => {
-                self.set_error(format!("检查更新失败：{e}"));
-                return self.status();
-            }
-        };
+            .map_err(|e| friendly_net_error("连接更新线路", &e))?;
         let code = resp.status();
         if code == reqwest::StatusCode::NOT_FOUND {
-            let mut g = self.inner.lock().unwrap();
-            g.status.checked_at_ms = Some(dwell_core::now_ms());
-            g.status.latest_version = None;
-            g.status.available = false;
-            g.status.notes = None;
-            g.status.release_url = None;
-            g.status.last_error = None;
-            g.asset_url = None;
-            g.sha_url = None;
-            g.asset_name = None;
-            return g.status.clone();
+            if route.api_prefix.is_empty() {
+                let mut g = self.inner.lock().unwrap();
+                g.status.checked_at_ms = Some(dwell_core::now_ms());
+                g.status.latest_version = None;
+                g.status.available = false;
+                g.status.notes = None;
+                g.status.release_url = None;
+                g.status.last_error = None;
+                g.active_source_id = Some(route.id.to_string());
+                g.status.active_source = Some(route.name.to_string());
+                g.asset_url = None;
+                g.sha_url = None;
+                g.asset_name = None;
+                return Ok(None);
+            }
+            return Err("HTTP 404".to_string());
         }
         if !code.is_success() {
-            // GitHub API 对匿名请求限流（60 次/小时/IP）。被限流时改走网页版
-            // `releases/latest` 的跳转地址获取最新 tag，版本说明取该 tag 下的 CHANGELOG.md。
-            if let Some(st) = self.check_via_web().await {
-                return st;
-            }
-            self.set_error(format!("检查更新失败：更新源返回 HTTP {code}"));
-            return self.status();
+            return Err(format!("HTTP {code}"));
         }
-        let body: serde_json::Value = match resp.json().await {
-            Ok(v) => v,
-            Err(e) => {
-                self.set_error(format!("检查更新失败：更新源响应无法解析（{e}）"));
-                return self.status();
-            }
-        };
+        let body: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|_| "响应无法解析".to_string())?;
         let tag = body.get("tag_name").and_then(|v| v.as_str()).unwrap_or("");
         let latest = tag.trim_start_matches(['v', 'V']).trim().to_string();
         if latest.is_empty() {
-            self.set_error("检查更新失败：更新源未给出 tag_name".to_string());
-            return self.status();
+            return Err("更新源未给出 tag_name".to_string());
         }
         let current = dwell_api::current_version();
         let available = compare_versions(&latest, &current) == std::cmp::Ordering::Greater;
@@ -164,7 +348,9 @@ impl UpdateManager {
                         sha_url = assets.iter().find_map(|s| {
                             let n = s.get("name").and_then(|v| v.as_str())?;
                             if n == sha_name {
-                                s.get("browser_download_url").and_then(|v| v.as_str()).map(String::from)
+                                s.get("browser_download_url")
+                                    .and_then(|v| v.as_str())
+                                    .map(String::from)
                             } else {
                                 None
                             }
@@ -176,7 +362,7 @@ impl UpdateManager {
         }
         let mut g = self.inner.lock().unwrap();
         g.status.checked_at_ms = Some(dwell_core::now_ms());
-        g.status.latest_version = Some(latest.clone());
+        g.status.latest_version = Some(latest);
         g.status.available = available;
         g.status.notes = notes;
         g.status.release_url = release_url;
@@ -185,28 +371,39 @@ impl UpdateManager {
         g.status.downloaded_bytes = 0;
         g.status.total_bytes = 0;
         g.status.downloading = false;
+        g.active_source_id = Some(route.id.to_string());
+        g.status.active_source = Some(route.name.to_string());
         g.asset_url = asset_url;
         g.sha_url = sha_url;
         g.asset_name = asset_name;
-        g.status.clone()
+        Ok(Some(g.status.clone()))
     }
 
     /// 不依赖 GitHub API 的兜底检查：`/releases/latest` 会 302 到 `/releases/tag/<tag>`。
-    async fn check_via_web(&self) -> Option<UpdateStatus> {
-        let latest_url = format!("https://github.com/{}/releases/latest", self.repo);
+    async fn check_via_web(&self, route: &Route) -> Option<UpdateStatus> {
+        let latest_url = route.file(&format!(
+            "https://github.com/{}/releases/latest",
+            self.repo
+        ));
         let resp = self.http.get(&latest_url).send().await.ok()?;
         if !resp.status().is_success() {
             return None;
         }
         let final_url = resp.url().to_string();
-        let tag = final_url.rsplit('/').next()?.trim().to_string();
+        let tag = final_url
+            .rsplit('/')
+            .next()?
+            .split(['?', '#'])
+            .next()?
+            .trim()
+            .to_string();
         let latest = tag.trim_start_matches(['v', 'V']).trim().to_string();
         if latest.is_empty() || !latest.chars().next().is_some_and(|c| c.is_ascii_digit()) {
             return None;
         }
         let current = dwell_api::current_version();
         let available = compare_versions(&latest, &current) == std::cmp::Ordering::Greater;
-        let notes = self.fetch_changelog_section(&tag, &latest).await;
+        let notes = self.fetch_changelog_section(route, &tag, &latest).await;
         let asset_name = format!("dwell-hub-{latest}-linux-x86_64.tar.gz");
         let base = format!("https://github.com/{}/releases/download/{tag}", self.repo);
         let mut g = self.inner.lock().unwrap();
@@ -214,23 +411,38 @@ impl UpdateManager {
         g.status.latest_version = Some(latest);
         g.status.available = available;
         g.status.notes = notes;
-        g.status.release_url = Some(final_url);
+        g.status.release_url = Some(format!(
+            "https://github.com/{}/releases/tag/{tag}",
+            self.repo
+        ));
         g.status.published_at = None;
         g.status.last_error = None;
         g.status.downloaded_bytes = 0;
         g.status.total_bytes = 0;
         g.status.downloading = false;
+        g.active_source_id = Some(route.id.to_string());
+        g.status.active_source = Some(route.name.to_string());
         g.asset_url = Some(format!("{base}/{asset_name}"));
         g.sha_url = Some(format!("{base}/{asset_name}.sha256"));
         g.asset_name = Some(asset_name);
         Some(g.status.clone())
     }
 
-    async fn fetch_changelog_section(&self, tag: &str, version: &str) -> Option<String> {
+    async fn fetch_changelog_section(
+        &self,
+        route: &Route,
+        tag: &str,
+        version: &str,
+    ) -> Option<String> {
         // 首选仓库原始 CHANGELOG（与内置更新记录同源）。
+        let raw_url = route.raw(&format!(
+            "https://raw.githubusercontent.com/{}/{tag}/CHANGELOG.md",
+            self.repo
+        ));
         if let Ok(resp) = self
             .http
-            .get(format!("https://raw.githubusercontent.com/{}/{tag}/CHANGELOG.md", self.repo))
+            .get(&raw_url)
+            .timeout(Duration::from_secs(15))
             .send()
             .await
         {
@@ -251,13 +463,25 @@ impl UpdateManager {
                 }
             }
         }
-        // 某些网络访问不到 raw.githubusercontent.com，改从 Release 页面提取正文。
-        self.fetch_release_notes_html(tag).await
+        // 某些线路访问不到 raw.githubusercontent.com，改从 Release 页面提取正文。
+        self.fetch_release_notes_html(route, tag).await
     }
 
-    async fn fetch_release_notes_html(&self, tag: &str) -> Option<String> {
-        let url = format!("https://github.com/{}/releases/tag/{tag}", self.repo);
-        let html = self.http.get(&url).send().await.ok()?.text().await.ok()?;
+    async fn fetch_release_notes_html(&self, route: &Route, tag: &str) -> Option<String> {
+        let url = route.file(&format!(
+            "https://github.com/{}/releases/tag/{tag}",
+            self.repo
+        ));
+        let html = self
+            .http
+            .get(&url)
+            .timeout(Duration::from_secs(15))
+            .send()
+            .await
+            .ok()?
+            .text()
+            .await
+            .ok()?;
         let marker = "data-test-selector=\"body-content\"";
         let at = html.find(marker)?;
         let start = html[at..].find('>')? + at + 1;
@@ -311,15 +535,28 @@ impl UpdateManager {
             g.status.total_bytes = 0;
         }
 
-        // 下载更新包
-        let bytes = match self.download(&asset_url).await {
-            Ok(b) => b,
+        // 下载更新包：按线路顺序尝试，自动模式优先上次检查成功的线路。
+        let (source, active_id) = {
+            let g = self.inner.lock().unwrap();
+            (g.status.source.clone(), g.active_source_id.clone())
+        };
+        let routes = download_routes(&source, active_id.as_deref());
+        let (bytes, used) = match self
+            .download_with_routes(&asset_url, &routes, "下载更新包")
+            .await
+        {
+            Ok(v) => v,
             Err(e) => {
                 self.finish_download(false, 0, 0);
                 self.set_error(e.clone());
                 return Err(e);
             }
         };
+        {
+            let mut g = self.inner.lock().unwrap();
+            g.status.active_source = Some(used.name.to_string());
+            g.active_source_id = Some(used.id.to_string());
+        }
         let pkg_path = updates_dir.join(&asset_name);
         if let Err(e) = tokio::fs::write(&pkg_path, &bytes).await {
             self.finish_download(false, 0, 0);
@@ -333,13 +570,21 @@ impl UpdateManager {
             g.status.downloaded_bytes = bytes.len() as u64;
         }
         // 下载并校验 SHA-256
-        let sha_text = match self.download(&sha_url).await {
-            Ok(b) => String::from_utf8_lossy(&b).to_string(),
+        let mut sha_routes = vec![used];
+        for r in &routes {
+            if r.id != used.id {
+                sha_routes.push(*r);
+            }
+        }
+        let sha_text = match self
+            .download_with_routes(&sha_url, &sha_routes, "下载校验文件")
+            .await
+        {
+            Ok((b, _)) => String::from_utf8_lossy(&b).to_string(),
             Err(e) => {
                 self.finish_download(false, 0, 0);
-                let msg = format!("下载校验文件失败：{e}");
-                self.set_error(msg.clone());
-                return Err(msg);
+                self.set_error(e.clone());
+                return Err(e);
             }
         };
         let expected = sha_text
@@ -452,24 +697,56 @@ impl UpdateManager {
         Ok(status)
     }
 
-    async fn download(&self, url: &str) -> Result<Vec<u8>, String> {
-        let resp = self
-            .http
-            .get(url)
-            .timeout(Duration::from_secs(600))
-            .send()
-            .await
-            .map_err(|e| format!("下载失败：{e}"))?;
+    /// 依次尝试各线路下载同一个 GitHub 资源；返回内容与实际成功的线路。
+    async fn download_with_routes(
+        &self,
+        url: &str,
+        routes: &[Route],
+        what: &str,
+    ) -> Result<(Vec<u8>, Route), String> {
+        let mut errors: Vec<String> = Vec::new();
+        for route in routes {
+            match self.download_once(&route.file(url)).await {
+                Ok(bytes) => return Ok((bytes, *route)),
+                Err(e) => errors.push(format!("{}：{}", route.name, e)),
+            }
+        }
+        Err(format!(
+            "{what}失败：所有线路均不可用（{}）",
+            errors.join("；")
+        ))
+    }
+
+    async fn download_once(&self, url: &str) -> Result<Vec<u8>, String> {
+        // 分两段限时：等响应头最多 20 秒，响应体按块读取、每块最多等 30 秒。
+        // 这样某条反代能连上却一直不吐数据时，会尽快回退到下一条线路，而不是等到整体超时。
+        let send = self.http.get(url).timeout(Duration::from_secs(600)).send();
+        let resp = match tokio::time::timeout(Duration::from_secs(20), send).await {
+            Ok(Ok(r)) => r,
+            Ok(Err(e)) => return Err(friendly_net_error("下载", &e)),
+            Err(_) => return Err("下载超时：线路长时间没有响应".to_string()),
+        };
         if !resp.status().is_success() {
             return Err(format!("下载失败：HTTP {}", resp.status()));
         }
         if let Some(len) = resp.content_length() {
             self.inner.lock().unwrap().status.total_bytes = len;
         }
-        resp.bytes()
-            .await
-            .map(|b| b.to_vec())
-            .map_err(|e| format!("下载中断：{e}"))
+        let mut resp = resp;
+        let mut out: Vec<u8> = Vec::new();
+        loop {
+            match tokio::time::timeout(Duration::from_secs(30), resp.chunk()).await {
+                Ok(Ok(Some(chunk))) => {
+                    out.extend_from_slice(&chunk);
+                    let mut g = self.inner.lock().unwrap();
+                    g.status.downloaded_bytes = out.len() as u64;
+                }
+                Ok(Ok(None)) => break,
+                Ok(Err(e)) => return Err(friendly_net_error("下载中断", &e)),
+                Err(_) => return Err("下载超时：线路长时间没有数据".to_string()),
+            }
+        }
+        Ok(out)
     }
 
     fn finish_download(&self, ok: bool, downloaded: u64, total: u64) {
@@ -631,8 +908,77 @@ fn html_to_text(html: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::compare_versions;
+    use super::{
+        check_routes, compare_versions, download_routes, route_by_id, UpdateManager,
+        ROUTE_GH_PROXY_COM, ROUTE_GH_PROXY_NET, ROUTE_GH_PROXY_ORG, ROUTE_OFFICIAL,
+    };
     use std::cmp::Ordering;
+    use std::path::PathBuf;
+
+    #[test]
+    fn auto_check_prefers_mirrors_then_official() {
+        let ids: Vec<&str> = check_routes("auto").iter().map(|r| r.id).collect();
+        assert_eq!(ids, vec!["ghproxy_com", "ghproxy_org", "official"]);
+    }
+
+    #[test]
+    fn fixed_sources_use_their_own_route() {
+        assert_eq!(check_routes("official").iter().map(|r| r.id).collect::<Vec<_>>(), vec!["official"]);
+        assert_eq!(check_routes("ghproxy_com").iter().map(|r| r.id).collect::<Vec<_>>(), vec!["ghproxy_com"]);
+        assert_eq!(check_routes("ghproxy_org").iter().map(|r| r.id).collect::<Vec<_>>(), vec!["ghproxy_org"]);
+        // ghproxy.net 不转发 API：检查走官方 API，下载才走它的加速地址。
+        let net = check_routes("ghproxy_net");
+        assert_eq!(net.len(), 1);
+        assert_eq!(net[0].id, "ghproxy_net");
+        assert!(net[0].api_prefix.is_empty());
+        assert_eq!(net[0].file("https://github.com/a/b"), "https://ghproxy.net/https://github.com/a/b");
+    }
+
+    #[test]
+    fn auto_download_starts_with_active_mirror_and_ends_with_official() {
+        let ids: Vec<&str> = download_routes("auto", Some("ghproxy_org"))
+            .iter()
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(ids.first(), Some(&"ghproxy_org"));
+        assert_eq!(ids.last(), Some(&"official"));
+        for id in ["ghproxy_com", "ghproxy_net", "ghproxy_org", "official"] {
+            assert!(ids.contains(&id), "missing {id}");
+        }
+        let mut sorted = ids.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), ids.len(), "download routes must be unique");
+        // 官方线路不会因为“上次成功”而被排到最前。
+        let official_first = download_routes("auto", Some("official"));
+        assert_eq!(official_first.first().map(|r| r.id), Some("ghproxy_com"));
+        assert_eq!(download_routes("ghproxy_com", None).iter().map(|r| r.id).collect::<Vec<_>>(), vec!["ghproxy_com"]);
+    }
+
+    #[test]
+    fn route_prefixes_only_apply_to_mirrors() {
+        assert_eq!(ROUTE_OFFICIAL.file("https://github.com/a/b"), "https://github.com/a/b");
+        assert_eq!(ROUTE_GH_PROXY_COM.api("https://api.github.com/x"), "https://gh-proxy.com/https://api.github.com/x");
+        assert_eq!(ROUTE_GH_PROXY_ORG.raw("https://raw.githubusercontent.com/x"), "https://gh-proxy.org/https://raw.githubusercontent.com/x");
+        assert_eq!(ROUTE_GH_PROXY_NET.raw("https://raw.githubusercontent.com/x"), "https://ghproxy.net/https://raw.githubusercontent.com/x");
+        assert!(route_by_id("nope").is_none());
+    }
+
+    #[test]
+    fn update_manager_validates_source_and_falls_back_to_auto() {
+        let dir = PathBuf::from("/tmp/dwell-update-unit-test");
+        let bad = UpdateManager::new(dir.clone(), None, true, Some("not-a-route".into()));
+        assert_eq!(bad.source(), "auto");
+        assert_eq!(bad.status().source_name, "智能选择（推荐）");
+        assert!(bad.set_source("not-a-route").is_err());
+        assert_eq!(bad.source(), "auto");
+        bad.set_source("ghproxy_org").unwrap();
+        assert_eq!(bad.source(), "ghproxy_org");
+        assert_eq!(bad.status().source_name, "gh-proxy.org 反代");
+        let official = UpdateManager::new(dir, None, false, Some("official".into()));
+        assert_eq!(official.source(), "official");
+        assert_eq!(official.status().source_name, "GitHub 官方直连");
+    }
 
     #[test]
     fn compares_date_versions_numerically() {

@@ -106,7 +106,9 @@ do_stop() {
     done
     if alive "${pid}"; then kill -KILL -"${pid}" 2>/dev/null || true; kill -KILL "${pid}" 2>/dev/null || true; fi
     if alive "${child}"; then kill -KILL "${child}" 2>/dev/null || true; fi
-    rm -f "${PID_FILE}" "${CHILD_PID_FILE}"
+    # PID 文件丢失或守护进程脱离会话时，按应用路径兜底清理残留进程。
+    stop_lingering_processes
+    rm -f "${PID_FILE}" "${CHILD_PID_FILE}" "${GATEWAY_SOCKET}" "${APPDEST}/app.sock"
     log_info "dwelld stopped."
     return 0
 }

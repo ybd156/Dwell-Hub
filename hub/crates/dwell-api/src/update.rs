@@ -43,6 +43,35 @@ pub fn current_version() -> String {
     display_version(env!("CARGO_PKG_VERSION"))
 }
 
+/// 内置更新线路。`auto` 会按顺序尝试镜像并回退官方；其余为固定线路。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UpdateSource {
+    pub id: String,
+    pub name: String,
+    pub note: String,
+    /// `auto` / `official` / `mirror`
+    pub kind: String,
+}
+
+/// 内置可选更新线路列表（与 dwelld 更新管理器中的路由表一一对应）。
+pub fn update_sources() -> Vec<UpdateSource> {
+    [
+        ("auto", "智能选择（推荐）", "自动尝试可用线路，失败时切换下一条", "auto"),
+        ("official", "GitHub 官方直连", "不经过第三方反代，适合可直连 GitHub 的网络", "official"),
+        ("ghproxy_com", "gh-proxy.com 反代", "第三方 GitHub 加速线路，检查与下载都经它转发", "mirror"),
+        ("ghproxy_org", "gh-proxy.org 反代", "第三方 GitHub 加速线路，检查与下载都经它转发", "mirror"),
+        ("ghproxy_net", "ghproxy.net 反代（仅加速下载）", "检查更新走 GitHub 官方 API，安装包下载走 ghproxy.net", "mirror"),
+    ]
+    .into_iter()
+    .map(|(id, name, note, kind)| UpdateSource {
+        id: id.to_string(),
+        name: name.to_string(),
+        note: note.to_string(),
+        kind: kind.to_string(),
+    })
+    .collect()
+}
+
 /// 更新状态快照。字段全部可序列化，前端按需渲染。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct UpdateStatus {
@@ -54,6 +83,18 @@ pub struct UpdateStatus {
     pub available: bool,
     /// 是否开启自动更新（发现新版本自动下载并应用）。
     pub auto_update: bool,
+    /// 当前选择的更新线路 id（见 `sources`）。
+    #[serde(default = "default_source_id")]
+    pub source: String,
+    /// 当前选择的更新线路显示名。
+    #[serde(default)]
+    pub source_name: String,
+    /// 可选线路列表。
+    #[serde(default = "update_sources")]
+    pub sources: Vec<UpdateSource>,
+    /// 最近一次成功使用的线路显示名（用于前端提示实际走了哪条线）。
+    #[serde(default)]
+    pub active_source: Option<String>,
     /// 更新源仓库（`owner/name`）。
     pub repo: String,
     /// 最新版本的 Release 页面。
@@ -78,13 +119,28 @@ pub struct UpdateStatus {
     pub restart_required: bool,
 }
 
+fn default_source_id() -> String {
+    "auto".to_string()
+}
+
 impl Default for UpdateStatus {
     fn default() -> Self {
+        let sources = update_sources();
+        let source = default_source_id();
+        let source_name = sources
+            .iter()
+            .find(|s| s.id == source)
+            .map(|s| s.name.clone())
+            .unwrap_or_default();
         Self {
             current_version: current_version(),
             latest_version: None,
             available: false,
             auto_update: false,
+            source,
+            source_name,
+            sources,
+            active_source: None,
             repo: "ybd156/Dwell-Hub".to_string(),
             release_url: None,
             notes: None,
@@ -103,6 +159,9 @@ impl Default for UpdateStatus {
 #[derive(Debug, Clone, Deserialize)]
 pub struct UpdateSettingsBody {
     pub auto_update: bool,
+    /// 可选的更新线路 id；缺省时保持当前线路不变。
+    #[serde(default)]
+    pub source: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -140,7 +199,7 @@ pub(crate) async fn put_update_settings(
         Ok(json) => json,
         Err(rejection) => return crate::rest::json_rejection(rejection),
     };
-    match state.backend.save_update_settings(body.auto_update).await {
+    match state.backend.save_update_settings(body.auto_update, body.source).await {
         Ok(s) => Json(s).into_response(),
         Err(e) => app_error(e),
     }
@@ -156,7 +215,7 @@ pub(crate) async fn get_changelog() -> Response {
 
 #[cfg(test)]
 mod tests {
-    use super::display_version;
+    use super::{display_version, update_sources};
 
     #[test]
     fn formats_date_version() {
@@ -164,5 +223,17 @@ mod tests {
         assert_eq!(display_version("2027.12.31+12"), "2027.12.31.12");
         assert_eq!(display_version("2027.01.01.3"), "2027.01.01.3");
         assert_eq!(display_version("0.1.0"), "0.1.0");
+    }
+
+    #[test]
+    fn builtin_sources_are_selectable_and_unique() {
+        let list = update_sources();
+        let ids: Vec<&str> = list.iter().map(|s| s.id.as_str()).collect();
+        assert!(ids.contains(&"auto"));
+        assert!(ids.contains(&"official"));
+        assert!(ids.len() >= 4);
+        for (i, id) in ids.iter().enumerate() {
+            assert!(!ids[i + 1..].contains(id), "duplicate source id {id}");
+        }
     }
 }

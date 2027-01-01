@@ -329,8 +329,12 @@ pub trait HubBackend: Send + Sync + 'static {
         Err(AppError::Unsupported("backend does not support updates".into()))
     }
 
-    /// 开启/关闭自动更新。
-    async fn save_update_settings(&self, _auto_update: bool) -> Result<crate::UpdateStatus, AppError> {
+    /// 开启/关闭自动更新，并可切换更新线路。
+    async fn save_update_settings(
+        &self,
+        _auto_update: bool,
+        _source: Option<String>,
+    ) -> Result<crate::UpdateStatus, AppError> {
         Err(AppError::Unsupported("backend does not support updates".into()))
     }
 

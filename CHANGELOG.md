@@ -4,6 +4,19 @@
 
 每次发布必须在本文档顶部新增一节 `## [版本号] - 日期`。`scripts/release.sh` 会校验该小节存在，把它作为 GitHub Release 的版本说明，并上传更新包与 SHA-256；应用内「系统更新」页展示同一份记录。
 
+## [2027.01.01.4] - 2027-01-01
+
+### 新增
+
+- **内置更新线路**：系统更新页不再展示 API 地址，改为可选择更新线路——智能选择（推荐）、GitHub 官方直连、gh-proxy.com、gh-proxy.org、ghproxy.net（仅加速下载）。智能模式检查更新时依次尝试内置镜像并回退官方；下载更新包与校验文件时同样逐条回退，并优先上次检查成功的线路。
+- 更新状态新增 `source`、`source_name`、`sources`、`active_source`；`PUT /api/v1/update/settings` 支持 `source` 字段，选择持久化到 `update.config`。更新页显示当前线路、上次实际使用线路与失败原因，错误信息不再包含原始 API 地址。
+
+### 修复
+
+- **飞牛卸载残留**：停服与清理提前到 `uninstall_init`（此时包内脚本一定还在），`uninstall_callback` 改为自包含并幂等兜底；兼容 `wizard_remove_data` 不同大小写/前缀传值。
+- 勾选「同时删除全部数据」时删除整个应用数据目录（数据库、`master.key`、账号凭据、配置、日志与更新缓存）；保留数据时也清理 PID 文件、网关 Socket、更新缓存与旧版备份二进制。
+- `cmd/main stop` 增加按应用路径查找残留 `dwelld` / `main __supervise` 进程的兜底，PID 文件丢失或守护进程脱离会话时也能停干净。
+
 ## [2027.01.01.3] - 2027-01-01
 
 ### 修复

@@ -250,6 +250,33 @@
     });
   }
 
+  function doChangeSource(id) {
+    if (!ob.update || ob.updateBusy) return;
+    if (!id || id === ob.update.source) return;
+    var prev = ob.update.source;
+    var prevName = ob.update.source_name;
+    var list = ob.update.sources || [];
+    var picked = null;
+    for (var i = 0; i < list.length; i++) if (list[i].id === id) picked = list[i];
+    if (!picked) return;
+    ob.updateBusy = 'source';
+    ob.update.source = picked.id;
+    ob.update.source_name = picked.name;
+    if (ob.repaint) ob.repaint();
+    api('PUT', '/api/v1/update/settings', { auto_update: !!ob.update.auto_update, source: picked.id }, 8000).then(function (r) {
+      ob.updateBusy = '';
+      if (r.ok && r.body) {
+        ob.update = r.body;
+        if (ob.toast) ob.toast('已切换到「' + (ob.update.source_name || picked.name) + '」');
+      } else {
+        ob.update.source = prev;
+        ob.update.source_name = prevName;
+        if (ob.toast) ob.toast(msgOf(r), true);
+      }
+      if (ob.repaint) ob.repaint();
+    });
+  }
+
   /* ---------------- 轻量 Markdown（仅用于版本说明） ---------------- */
   function inlineMd(s) {
     return esc(s)
@@ -299,6 +326,7 @@
     var busy = ob.updateBusy;
     var stateText, stateCls = '';
     if (busy === 'check') { stateText = '正在检查更新…'; stateCls = 'busy'; }
+    else if (busy === 'source') { stateText = '正在切换更新线路…'; stateCls = 'busy'; }
     else if (busy === 'apply') { stateText = u.downloading ? ('正在下载更新包 ' + fmtBytes(u.downloaded_bytes) + (u.total_bytes ? ' / ' + fmtBytes(u.total_bytes) : '')) : '正在准备更新…'; stateCls = 'busy'; }
     else if (u.restart_required) { stateText = '已安装 v' + (u.applied_version || '') + '，等待中枢重启生效'; stateCls = 'ok'; }
     else if (u.last_error) { stateText = u.last_error; stateCls = 'err'; }
@@ -306,15 +334,31 @@
     else if (u.checked_at_ms) { stateText = '已是最新版本'; stateCls = 'ok'; }
     else { stateText = '尚未检查过更新'; }
 
+    var sources = u.sources || [];
+    var curSource = u.source || 'auto';
+    var curSourceObj = null;
+    for (var si = 0; si < sources.length; si++) if (sources[si].id === curSource) curSourceObj = sources[si];
+    var sourceName = u.source_name || (curSourceObj && curSourceObj.name) || '智能选择（推荐）';
+    var routeMeta = '线路 ' + esc(sourceName) + (u.active_source ? ' · 实际使用 ' + esc(u.active_source) : '');
+    var srcOpts = sources.map(function (src) {
+      return '<option value="' + esc(src.id) + '"' + (src.id === curSource ? ' selected' : '') + '>' + esc(src.name) + '</option>';
+    }).join('');
+    var srcNote = curSourceObj ? curSourceObj.note : '自动尝试可用线路，失败时切换下一条';
+    if (curSource === 'auto' && u.active_source) srcNote = '自动模式会依次尝试内置镜像与官方线路；上次实际使用：' + u.active_source + '。';
     var html = head
       + '<div class="ob-upd-hero"><div class="ob-upd-ver"><span>当前版本</span><b>v' + esc(cur) + '</b><small>版本号规则：年份.月份.日.第几次修改</small></div>'
       + '<div class="ob-upd-state ' + stateCls + '">' + (stateCls === 'busy' ? '<i class="ob-spin"></i>' : '') + '<span>' + esc(stateText) + '</span></div>'
-      + '<div class="ob-upd-meta"><span>上次检查 ' + fmtTime(u.checked_at_ms) + '</span><span>更新源 ' + esc(u.repo) + '</span></div>'
+      + '<div class="ob-upd-meta"><span>上次检查 ' + fmtTime(u.checked_at_ms) + '</span><span>' + routeMeta + '</span></div>'
       + (busy === 'apply' && u.total_bytes ? '<div class="ob-bar"><i style="width:' + Math.min(100, Math.round((u.downloaded_bytes / u.total_bytes) * 100)) + '%"></i></div>' : '')
       + '<div class="ob-upd-btns">'
       + '<button class="btn soft" data-ob-act="check"' + (busy ? ' disabled' : '') + '>' + (busy === 'check' ? '检查中…' : '检查更新') + '</button>'
       + (u.available || u.restart_required ? '<button class="btn" data-ob-act="apply"' + (busy || u.restart_required ? ' disabled' : '') + '>' + (busy === 'apply' ? '更新中…' : (u.restart_required ? '等待重启' : '立即更新')) + '</button>' : '')
       + '</div></div>'
+      + '<div class="ob-src">'
+      + '<div class="ob-src-head"><b>更新线路</b><span>' + (busy === 'source' ? '正在切换…' : '内置线路，自动回退，无需填写地址') + '</span></div>'
+      + '<select class="ob-src-select" data-ob-src aria-label="更新线路"' + (busy ? ' disabled' : '') + '>' + srcOpts + '</select>'
+      + '<p class="ob-src-note">' + esc(srcNote) + '</p>'
+      + '</div>'
       + '<div class="info-card"><div class="info-row"><span>自动更新</span><button class="sw' + (u.auto_update ? ' on' : '') + '" data-ob-act="auto" role="switch" aria-checked="' + (!!u.auto_update) + '" aria-label="自动更新"' + (busy ? ' disabled' : '') + '></button></div>'
       + '<div class="info-row"><span>更新内容</span><b>' + (u.auto_update ? '发现新版本后自动下载安装' : '仅提示，由你手动更新') + '</b></div>'
       + '<div class="info-row"><span>生效方式</span><b>替换程序与前端资源后自动重启</b></div></div>';
@@ -331,7 +375,7 @@
       html += '<div class="card ob-notes ob-changelog">' + mdToHtml(cl) + '</div>';
     }
     else html += '<div class="info-card"><div class="info-row"><span>更新记录</span><b>正在读取…</b></div></div>';
-    html += '<p class="ob-foot-note">' + esc('更新包来自 GitHub Releases，安装前会校验 SHA-256；校验不通过不会替换任何文件。飞牛 OS 上由应用中心守护进程负责重启，独立运行时 dwelld 会自行拉起新进程。') + '</p>';
+    html += '<p class="ob-foot-note">' + esc('更新包来自 GitHub Releases，通过内置线路获取；安装前会校验 SHA-256，校验不通过不会替换任何文件。飞牛 OS 上由应用中心守护进程负责重启，独立运行时 dwelld 会自行拉起新进程。') + '</p>';
     return html;
   };
 
@@ -359,6 +403,10 @@
     if (act === 'auto') { doToggleAuto(); e.preventDefault(); return; }
   }
   function onInput(e) {
+    if (e.target && e.target.getAttribute && e.target.getAttribute('data-ob-src') !== null) {
+      doChangeSource(e.target.value);
+      return;
+    }
     if (!ob.form || !e.target) return;
     if (e.target.id === 'ob-home-name') ob.form.home_name = e.target.value;
     if (e.target.id === 'ob-timezone') ob.form.timezone = e.target.value;

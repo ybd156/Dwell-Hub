@@ -1,9 +1,24 @@
 #!/bin/bash
 # 栖居 Dwell-Hub - runs before the package is removed.
+# 卸载的关键清理都在这里完成：此时脚本与 _lib 一定还在，而 callback 阶段包内文件可能已经被删除。
 set -u
 . "$(dirname "$0")/_lib"
+
 log_info "Uninstalling ${APPNAME}."
 if [ -f "${CMD_DIR}/main" ]; then
     bash "${CMD_DIR}/main" stop || log_info "Service was not running."
+fi
+stop_lingering_processes
+cleanup_runtime_files
+
+if wizard_remove_requested; then
+    log_info "Removing all application data in ${PKGVAR} (accounts, devices, scenes, cameras, settings)."
+    if cleanup_all_data; then
+        log_info "All application data removed."
+    else
+        log_error "Failed to remove some application data in ${PKGVAR}."
+    fi
+else
+    log_info "Data kept in ${PKGVAR}; runtime files (pid/socket/update cache) cleaned."
 fi
 exit 0

@@ -65,12 +65,12 @@ cargo build -p dwelld
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/health` | `{"status":"ok","version":"2027.01.01.3","uptime_ms":…,"backend_ok":true,"simulated":false}`；`version` 为展示版本（年份.月份.日.第几次修改）；`--sim` 启动时 `simulated:true`，前端据此显示“模拟中枢 · 模拟设备（非真机）” |
+| GET | `/health` | `{"status":"ok","version":"2027.01.01.4","uptime_ms":…,"backend_ok":true,"simulated":false}`；`version` 为展示版本（年份.月份.日.第几次修改）；`--sim` 启动时 `simulated:true`，前端据此显示“模拟中枢 · 模拟设备（非真机）” |
 | GET · POST | `/setup`、`/setup/complete` | 首次配置引导：`{needs_setup,completed,simulated,version,home,devices,accounts,cameras,auto_update,platform,data_dir}`；只有未完成引导且无设备/账号/摄像头时才 `needs_setup:true`。`complete` 提交 `{home_name,timezone,auto_update}`，写入 `setup.completed`、`home.profile`、`update.config` 并广播 `app_changed` |
-| GET | `/update` | 更新状态 `{current_version,latest_version,available,auto_update,repo,release_url,notes,published_at,checked_at_ms,downloading,downloaded_bytes,total_bytes,last_error,applied_version,restart_required}` |
-| POST | `/update/check` | 立即联网检查（GitHub Releases，匿名限流时回退网页跳转 + 原始 CHANGELOG）；结果写入状态并返回 |
-| POST | `/update/apply` | 下载 `dwell-hub-<版本>-linux-x86_64.tar.gz`、校验 `.sha256`、替换二进制与 `www/` 后重启；失败返回错误信息 |
-| PUT | `/update/settings {"auto_update":bool}` | 持久化自动更新开关到 settings `update.config`，返回最新状态 |
+| GET | `/update` | 更新状态 `{current_version,latest_version,available,auto_update,repo,source,source_name,sources,active_source,release_url,notes,published_at,checked_at_ms,downloading,downloaded_bytes,total_bytes,last_error,applied_version,restart_required}`；`sources` 为内置线路表 `{id,name,note,kind}`，`active_source` 为上次实际使用的线路名 |
+| POST | `/update/check` | 立即联网检查 GitHub Releases：`auto` 依次尝试 gh-proxy.com → gh-proxy.org → GitHub 官方，指定线路只走该线路；API 失败或限流时回退 `releases/latest` 网页跳转与 `CHANGELOG.md`；结果写入状态并返回 |
+| POST | `/update/apply` | 下载 `dwell-hub-<版本>-linux-x86_64.tar.gz`、校验 `.sha256`、替换二进制与 `www/` 后重启；下载安装包与校验文件按线路回退（`auto` 优先上次成功线路），失败返回汇总后的简短原因 |
+| PUT | `/update/settings {"auto_update":bool,"source":"auto"\|"official"\|"ghproxy_com"\|"ghproxy_org"\|"ghproxy_net"}` | 持久化自动更新开关与更新线路到 settings `update.config`；`source` 可省略表示保持不变，未知线路返回 422 |
 | GET | `/update/changelog` | `{current_version,changelog}`：内置 `CHANGELOG.md` 原文，供更新记录页展示 |
 | GET | `/auth/me` | 当前访问身份 `{source,uid,username,is_admin,role,member_policy,can_view,can_control,can_admin}`；TCP 模式返回本机管理员 |
 | GET · PUT | `/access` | 普通飞牛成员策略：`GET` 返回 `{member_policy,is_admin}`；`PUT {"member_policy":"denied"\|"readonly"\|"control"}` 仅管理员可写，落 SQLite `access.members` |
@@ -164,7 +164,7 @@ cargo build -p dwelld
 
 ```bash
 cd hub && source ./env.sh
-cargo test --workspace                                   # 318 passed, 0 failed, 2 ignored
+cargo test --workspace                                   # 324 passed, 0 failed, 2 ignored
 cargo clippy --workspace --all-targets -- -D warnings    # 0 警告
 cargo build --release -p dwelld
 node scripts/e2e-sim.mjs target/release/dwelld            # 模拟家居端到端验收，报告写入 target/e2e-sim-report.json
@@ -174,7 +174,7 @@ node scripts/e2e-sim.mjs target/release/dwelld            # 模拟家居端到�
 
 | 指标 | 结果 |
 |---|---|
-| `cargo test --workspace` | **318 passed / 0 failed / 2 ignored**（含应用层持久化、场景执行、自动化边沿/定时、安防消息、并发读、账号绑定、摄像头等回归；2 项 ignored 为需外部环境的用例） |
+| `cargo test --workspace` | **324 passed / 0 failed / 2 ignored**（含应用层持久化、场景执行、自动化边沿/定时、安防消息、并发读、账号绑定、摄像头等回归；2 项 ignored 为需外部环境的用例） |
 | `cargo clippy --workspace --all-targets -- -D warnings` | 0 警告 |
 | e2e（模拟家居） | **39 / 39 通过** |
 | 命令往返延迟（release 构建，回环，每生态串行 30 次共 90 次） | 米家 P50 43.9 ms / P95 44.5 ms；美的 P50 0.6 ms / P95 1.2 ms；格力 P50 0.5 ms / P95 0.6 ms；整体 P50 0.6 ms / P95 44.4 ms / max 44.5 ms（目标 < 150 ms） |
@@ -201,7 +201,7 @@ node scripts/e2e-sim.mjs target/release/dwelld            # 模拟家居端到�
 - 只实现了三生态接入（局域网直连为主，米家另含云端 MIoT 属性兜底），不含涂鸦、水星安防私有云协议、ESP32 自研设备；不含推送。
 - 小米需要中枢网关并以中枢 `getDevList` 为设备来源；`specV2Access=true` 的设备走本地 MIPS，`specV2Access=false` 的设备（如部分空调伴侣）走云端 MIoT 属性读写兜底，需有效 OAuth 令牌。不支持蓝牙单点、红外、虚拟设备，也不支持通过多模网关的 XiaomiGateway3 路径。
 - 美的只支持 M-Smart v3 的空调/电热水器/燃气热水器（局域网 UDP 自动发现已做，TLS 新固件、定时器等未做）；格力只做 UDP 7000（云 MQTT、红外未做）。两家的真实设备验证到连接/状态读取，写控制、燃气热水器 E3 与格力 V2 `bind` 等仍未真机验证，详见各 crate README 的验证范围。
-- 在线更新只支持 x86_64 Linux：依赖 `tar` 解包与替换 `dwelld` 所在目录及 `static_dir` 的写权限；更新源为 GitHub Releases（可用环境变量 `DWELL_UPDATE_REPO` 改仓库）；未做增量包、签名（仅 SHA-256 完整性）与灰度。自动更新开关只保存在应用数据库 `update.config`，由应用内「我的 → 系统更新」修改；飞牛安装/设置向导不收集该设置，也不再读取 `DWELL_AUTO_UPDATE` 或 `update.env`。
+- 在线更新只支持 x86_64 Linux：依赖 `tar` 解包与替换 `dwelld` 所在目录及 `static_dir` 的写权限；更新源为 GitHub Releases（可用环境变量 `DWELL_UPDATE_REPO` 改仓库）；内置线路表为智能选择、官方直连、gh-proxy.com、gh-proxy.org、ghproxy.net（仅文件加速），反代可用性取决于第三方服务；未做增量包、签名（仅 SHA-256 完整性）与灰度。自动更新开关只保存在应用数据库 `update.config`，由应用内「我的 → 系统更新」修改；飞牛安装/设置向导不收集该设置，也不再读取 `DWELL_AUTO_UPDATE` 或 `update.env`。
 - 前端实时模式已接通设备快照 / WS 推送 / 设备命令 / 适配器状态 / 场景 / 自动化 / 安防 / 消息 / 摄像头 / 账号绑定 / 首次配置引导 / 在线更新 / 飞牛网关身份与成员策略；只读成员不渲染控制入口且写操作被后端拒绝，非管理员跳过账号绑定、摄像头与更新请求；能源页如实显示未接入计量，NVR 录像检索等尚未接入。页面不内置演示数据，未连接中枢时只显示连接引导。
 - 模拟后端（`dwell-sim`）是静态属性存储：热水器断电后仅 `on` 变为 `false`，`heating` 仍为 `true`、`power_w` 仍为 `2000`、`remain_min` 仍为 `95`。前端已按 `on` 派生「已关闭 / 0 W / 剩余 —」的显示，接入真机后这些派生属性应以后端上报为准。
 

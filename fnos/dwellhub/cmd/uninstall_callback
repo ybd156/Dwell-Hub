@@ -1,17 +1,43 @@
 #!/bin/bash
 # 栖居 Dwell-Hub - runs after the package files were removed.
+# 自包含实现：即使 cmd/_lib 已随包删除，也能完成兜底清理（与 uninstall_init 幂等）。
 set -u
-. "$(dirname "$0")/_lib"
+APPNAME="${TRIM_APPNAME:-dwellhub}"
+APPDEST="${TRIM_APPDEST:-/var/apps/${APPNAME}/target}"
+PKGVAR="${TRIM_PKGVAR:-/var/apps/${APPNAME}/var}"
+PKGTMP="${TRIM_PKGTMP:-/var/apps/${APPNAME}/tmp}"
+LOG="${TRIM_TEMP_LOGFILE:-}"
 
-case "$(printf '%s' "${wizard_remove_data:-false}" | tr '[:upper:]' '[:lower:]')" in
-true | 1 | yes | on)
-    log_info "Removing accounts, devices, scenes, cameras and recordings from ${PKGVAR}."
-    rm -rf "${PKGVAR}/data" "${PKGVAR}/updates" 2>/dev/null || true
-    rm -f "${PKGVAR}/hub.json" "${PKGVAR}/dwelld.log" "${PKGVAR}/VERSION" "${PKGVAR}/dwelld.pid" "${PKGVAR}/dwelld.child.pid" 2>/dev/null || true
-    ;;
-*)
-    log_info "Data was kept in ${PKGVAR}."
-    ;;
+log_info() {
+    local line
+    line="[$(date '+%Y-%m-%d %H:%M:%S')] [uninstall_callback] [INFO] $*"
+    printf '%s\n' "${line}"
+    if [ -n "${LOG}" ]; then printf '%s\n' "$*" >"${LOG}" 2>/dev/null || true; fi
+}
+
+remove_raw="${wizard_remove_data:-${WIZARD_REMOVE_DATA:-${TRIM_WIZARD_REMOVE_DATA:-${remove_data:-}}}}"
+remove_norm="$(printf '%s' "${remove_raw}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+case "${remove_norm}" in
+    true | 1 | yes | on | y | 是)
+        case "${PKGVAR}" in
+            "" | "/" ) log_info "Refusing to remove unsafe PKGVAR path '${PKGVAR}'." ;;
+            *)
+                rm -rf "${PKGVAR}" 2>/dev/null || true
+                case "${PKGTMP}" in
+                    "" | "/" ) ;;
+                    *) rm -rf "${PKGTMP}" 2>/dev/null || true ;;
+                esac
+                log_info "All application data removed."
+                ;;
+        esac
+        ;;
+    *)
+        # 保留业务数据，但运行期缓存与临时文件不应留下。
+        rm -rf "${PKGVAR}/updates" 2>/dev/null || true
+        rm -f "${PKGVAR}/dwelld.pid" "${PKGVAR}/dwelld.child.pid" 2>/dev/null || true
+        log_info "Data was kept in ${PKGVAR}."
+        ;;
 esac
+rm -f "${APPDEST}/app.sock" "${APPDEST}/bin/dwelld.old" "${APPDEST}/bin/.dwelld.new" 2>/dev/null || true
 log_info "${APPNAME} removed."
 exit 0

@@ -1653,10 +1653,15 @@ impl HubBackend for Hub {
             .set_setting("home.profile", &profile)
             .map_err(|e| AppError::Persist(e.to_string()))?;
         if let Some(enabled) = req.auto_update {
+            let source = self
+                .update
+                .as_ref()
+                .map(|u| u.source())
+                .unwrap_or_else(|| "auto".to_string());
             if let Some(update) = &self.update {
                 update.set_auto_update(enabled);
             }
-            let cfg = serde_json::json!({ "auto_update": enabled }).to_string();
+            let cfg = serde_json::json!({ "auto_update": enabled, "source": source }).to_string();
             store
                 .set_setting("update.config", &cfg)
                 .map_err(|e| AppError::Persist(e.to_string()))?;
@@ -1691,14 +1696,25 @@ impl HubBackend for Hub {
         update.apply().await.map_err(AppError::Invalid)
     }
 
-    async fn save_update_settings(&self, auto_update: bool) -> Result<dwell_api::UpdateStatus, AppError> {
+    async fn save_update_settings(
+        &self,
+        auto_update: bool,
+        source: Option<String>,
+    ) -> Result<dwell_api::UpdateStatus, AppError> {
         let update = self
             .update
             .as_ref()
             .ok_or_else(|| AppError::Unsupported("backend does not support updates".into()))?;
+        if let Some(src) = source.as_deref() {
+            update.set_source(src).map_err(AppError::Invalid)?;
+        }
         update.set_auto_update(auto_update);
         if let Some(store) = &self.store {
-            let cfg = serde_json::json!({ "auto_update": auto_update }).to_string();
+            let cfg = serde_json::json!({
+                "auto_update": auto_update,
+                "source": update.source(),
+            })
+            .to_string();
             store
                 .set_setting("update.config", &cfg)
                 .map_err(|e| AppError::Persist(e.to_string()))?;

@@ -56,7 +56,8 @@ pub use error::{ApiError, ErrorBody};
 pub use metrics::ApiMetrics;
 pub use setup::{SetupCompleteRequest, SetupStatus};
 pub use update::{
-    current_version, display_version, ChangelogView, UpdateSettingsBody, UpdateStatus, CHANGELOG,
+    current_version, display_version, update_sources, ChangelogView, UpdateSettingsBody,
+    UpdateSource, UpdateStatus, CHANGELOG,
 };
 pub use rest::MAX_BODY_BYTES;
 

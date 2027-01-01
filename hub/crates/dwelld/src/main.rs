@@ -441,14 +441,25 @@ async fn run_real(args: &Args) -> anyhow::Result<()> {
 
     // 在线更新：auto_update 只持久化在 settings 的 update.config（应用内「系统更新」开关），默认开启。
     // 飞牛安装/设置向导不收集任何配置，避免启动环境变量覆盖用户在应用内保存的选择。
-    let auto_update = store
+    let update_cfg = store
         .get_setting("update.config")
         .ok()
         .flatten()
-        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
+    let auto_update = update_cfg
+        .as_ref()
         .and_then(|v| v.get("auto_update").and_then(|b| b.as_bool()))
         .unwrap_or(true);
-    let updater = update::UpdateManager::new(data_dir.clone(), static_dir.clone(), auto_update);
+    let update_source = update_cfg
+        .as_ref()
+        .and_then(|v| v.get("source").and_then(|s| s.as_str()))
+        .map(String::from);
+    let updater = update::UpdateManager::new(
+        data_dir.clone(),
+        static_dir.clone(),
+        auto_update,
+        update_source,
+    );
 
     let hub = Arc::new(
         Hub::new(registry, adapters, Some(store.clone()))
