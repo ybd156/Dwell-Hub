@@ -654,16 +654,47 @@ impl UpdateManager {
         }
         info!(version = %version, sha256 = %actual, "更新包下载并校验通过");
         if use_appcenter {
-            // 飞牛 fnOS 官方流程：把校验通过的 fpk 交给应用中心命令行安装/升级，
-            // 应用中心会更新自身记录的版本号、替换安装目录并负责重启。
+            // 飞牛 fnOS 官方流程：把校验通过的 fpk 交给应用中心命令行安装/升级。
+            // 关键：appcenter-cli 返回不等于安装完成。必须等到已安装 manifest 的版本
+            // 变成目标版本再重启；否则旧进程会被重新拉起，自动更新又下载一遍，形成死循环。
             self.inner.lock().unwrap().status.stage = "installing".into();
-            if let Err(e) = install_fnos_fpk(&pkg_path).await {
-                let msg = format!("调用飞牛应用中心安装 fpk 失败：{e}");
+            let pending_file = updates_dir.join("fnos-install-pending.txt");
+            let _ = tokio::fs::write(&pending_file, format!("{version}\n{}\n", now_millis())).await;
+            let cli_out = match install_fnos_fpk(&pkg_path).await {
+                Ok(out) => out,
+                Err(e) => {
+                    let _ = tokio::fs::remove_file(&pending_file).await;
+                    let msg = format!("调用飞牛应用中心安装 fpk 失败：{e}");
+                    self.finish_download(false, 0, 0);
+                    self.set_error(msg.clone());
+                    return Err(msg);
+                }
+            };
+            // 轮询等待应用中心真正把新版本落到安装目录（最多 45 秒）。
+            let mut installed = false;
+            for i in 0..90 {
+                if fnos_installed_version_matches(&version).await {
+                    installed = true;
+                    break;
+                }
+                if i == 0 {
+                    info!(version = %version, "appcenter-cli 已返回，等待应用中心完成安装");
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            if !installed {
+                let msg = format!(
+                    "飞牛应用中心命令已返回，但 45 秒内安装目录的 manifest 版本仍未变成 {}；为避免重复下载已停止自动重试。appcenter-cli 输出：{}",
+                    fnos_manifest_version(&version).unwrap_or_else(|| version.clone()),
+                    if cli_out.is_empty() { "（无输出）".to_string() } else { cli_out }
+                );
+                let _ = tokio::fs::remove_file(&pending_file).await;
                 self.finish_download(false, 0, 0);
                 self.set_error(msg.clone());
                 return Err(msg);
             }
-            info!(version = %version, "fnOS 应用中心已完成 fpk 安装");
+            let _ = tokio::fs::remove_file(&pending_file).await;
+            info!(version = %version, "fnOS 应用中心已完成 fpk 安装，准备重启");
             let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("dwelld"));
             let status = {
                 let mut g = self.inner.lock().unwrap();
@@ -675,7 +706,7 @@ impl UpdateManager {
                 g.status.last_error = None;
                 g.status.clone()
             };
-            // 如果应用中心没有结束旧进程，这里再请求一次重启，确保新安装的程序接管。
+            // 文件已确认替换为新版本；如果应用中心没有结束旧进程，这里拉起新程序接管。
             self.schedule_restart(exe);
             return Ok(status);
         }
@@ -851,28 +882,7 @@ impl UpdateManager {
     /// 否则应用中心仍显示安装时的旧版本（独立部署找不到 manifest 时静默跳过）。
     async fn update_fnos_manifest(&self, display: &str) {
         let Some(fnos_version) = fnos_manifest_version(display) else { return };
-        let mut candidates: Vec<PathBuf> = Vec::new();
-        let mut push_unique = |p: PathBuf| {
-            if !p.as_os_str().is_empty() && !candidates.contains(&p) {
-                candidates.push(p);
-            }
-        };
-        if let Ok(p) = std::env::var("DWELL_FNOS_MANIFEST") {
-            if !p.trim().is_empty() {
-                push_unique(PathBuf::from(p));
-            }
-        }
-        if let Ok(dest) = std::env::var("TRIM_APPDEST") {
-            let dest = PathBuf::from(dest);
-            if let Some(app_root) = dest.parent() {
-                push_unique(app_root.join("manifest"));
-                push_unique(app_root.join("app").join("manifest"));
-                push_unique(app_root.join("target").join("manifest"));
-            }
-            push_unique(dest.join("manifest"));
-        }
-        push_unique(PathBuf::from("/var/apps/dwellhub/manifest"));
-        push_unique(PathBuf::from("/var/apps/dwellhub/target/manifest"));
+        let candidates = fnos_manifest_candidates();
         let desc = "家庭局域网内的智能家居中枢：接入小米米家、格力、美的设备与 ONVIF / RTSP / GB28181 摄像头，提供场景自动化、安防消息和在线更新。";
         let mut updated = 0usize;
         for path in candidates {
@@ -942,7 +952,7 @@ impl UpdateManager {
 
 /// 调用飞牛官方 `appcenter-cli install-fpk <路径>` 安装或升级应用包。
 /// 命令由设备上的应用中心提供，安装后应用中心记录的版本、程序、前端资源与 manifest 会一起更新。
-async fn install_fnos_fpk(pkg: &Path) -> Result<(), String> {
+async fn install_fnos_fpk(pkg: &Path) -> Result<String, String> {
     let cli = std::env::var("DWELL_APPCENTER_CLI")
         .ok()
         .map(|s| s.trim().to_string())
@@ -971,10 +981,11 @@ async fn install_fnos_fpk(pkg: &Path) -> Result<(), String> {
                 String::from_utf8_lossy(&out.stderr)
             );
             let text = text.trim();
-            if !text.is_empty() {
-                info!(cli = %cli_for_log, output = %text.chars().take(500).collect::<String>(), "appcenter-cli 输出");
+            let short: String = text.chars().take(300).collect();
+            if !short.is_empty() {
+                info!(cli = %cli_for_log, output = %short, "appcenter-cli 输出");
             }
-            Ok(())
+            Ok(short)
         }
         Ok(Ok(out)) => {
             let text = format!(
@@ -994,7 +1005,14 @@ async fn install_fnos_fpk(pkg: &Path) -> Result<(), String> {
 }
 
 /// 比较 `年份.月份.日.第几次修改`（也兼容普通数字版本）：a>b 返回 Greater。
-pub fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
+pub fn now_millis() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
     let parse = |s: &str| -> Vec<u64> {
         s.trim_start_matches(['v', 'V'])
             .split(['.', '-', '+'])
@@ -1033,6 +1051,52 @@ async fn replace_file(new_bin: &Path, target: &Path) -> Result<(), String> {
         return Err(e.to_string());
     }
     Ok(())
+}
+
+/// fnOS 已安装应用 manifest 的候选路径。
+fn fnos_manifest_candidates() -> Vec<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    let mut push_unique = |p: PathBuf| {
+        if !p.as_os_str().is_empty() && !candidates.contains(&p) {
+            candidates.push(p);
+        }
+    };
+    if let Ok(p) = std::env::var("DWELL_FNOS_MANIFEST") {
+        if !p.trim().is_empty() {
+            push_unique(PathBuf::from(p));
+        }
+    }
+    if let Ok(dest) = std::env::var("TRIM_APPDEST") {
+        let dest = PathBuf::from(dest);
+        if let Some(app_root) = dest.parent() {
+            push_unique(app_root.join("manifest"));
+            push_unique(app_root.join("app").join("manifest"));
+            push_unique(app_root.join("target").join("manifest"));
+        }
+        push_unique(dest.join("manifest"));
+    }
+    push_unique(PathBuf::from("/var/apps/dwellhub/manifest"));
+    push_unique(PathBuf::from("/var/apps/dwellhub/target/manifest"));
+    candidates
+}
+
+/// 已安装 manifest 的 version 是否已经变成目标版本（应用中心安装完成后才会变）。
+async fn fnos_installed_version_matches(display: &str) -> bool {
+    let Some(want) = fnos_manifest_version(display) else { return false };
+    for path in fnos_manifest_candidates() {
+        let Ok(text) = tokio::fs::read_to_string(&path).await else { continue };
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if let Some(v) = trimmed.strip_prefix("version") {
+                if let Some(v) = v.trim_start().strip_prefix('=') {
+                    if v.trim() == want {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
 }
 
 /// 把展示版本 `2027.01.01.9` 转成 fnOS manifest 的 `20270101.9`（8 位日期 + 当日序号）。
@@ -1084,6 +1148,24 @@ pub fn spawn_auto_update(manager: Arc<UpdateManager>, shutdown: tokio_util::sync
         // 启动时先同步一次已安装应用的 manifest（版本、介绍、更新说明），
         // 这样即使替换文件的旧进程还没写入新介绍，新版本起来后应用中心元数据也会被校正。
         manager.update_fnos_manifest(&dwell_api::current_version()).await;
+        // 若上次应用中心安装仍在进行（进程在安装完成前被重启），不要立刻重复下载。
+        let pending_file = manager.data_dir.join("updates/fnos-install-pending.txt");
+        if let Ok(text) = tokio::fs::read_to_string(&pending_file).await {
+            let mut lines = text.lines();
+            let ver = lines.next().unwrap_or("").trim().to_string();
+            let at: i64 = lines.next().unwrap_or("0").trim().parse().unwrap_or(0);
+            let current = dwell_api::current_version();
+            let fresh = now_millis() - at < 15 * 60 * 1000;
+            if !ver.is_empty() && compare_versions(&current, &ver) == std::cmp::Ordering::Less && fresh {
+                info!(pending = %ver, current = %current, "检测到飞牛应用中心安装尚未完成，暂不重复下载");
+                tokio::select! {
+                    _ = shutdown.cancelled() => return,
+                    _ = tokio::time::sleep(Duration::from_secs(6 * 3600)) => {}
+                }
+            } else if !ver.is_empty() && compare_versions(&current, &ver) != std::cmp::Ordering::Less {
+                let _ = tokio::fs::remove_file(&pending_file).await;
+            }
+        }
         let mut first = true;
         loop {
             let delay = if first { Duration::from_secs(20) } else { Duration::from_secs(6 * 3600) };
