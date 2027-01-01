@@ -14,7 +14,7 @@ members = [
 ]
 
 [workspace.package]
-version = "2027.1.1+21"
+version = "2027.1.1+22"
 edition = "2021"
 rust-version = "1.85"
 publish = false
