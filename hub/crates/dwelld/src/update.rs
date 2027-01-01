@@ -92,13 +92,13 @@ fn route_by_id(id: &str) -> Option<Route> {
 /// 检查更新时尝试的线路顺序。自动模式优先国内反代，全部失败再回退官方。
 fn check_routes(source: &str) -> Vec<Route> {
     match source {
-        "auto" => vec![ROUTE_GH_PROXY_COM, ROUTE_GH_PROXY_ORG, ROUTE_OFFICIAL],
+        "auto" => vec![ROUTE_GH_PROXY_ORG, ROUTE_GH_PROXY_COM, ROUTE_OFFICIAL],
         "official" => vec![ROUTE_OFFICIAL],
         "ghproxy_com" => vec![ROUTE_GH_PROXY_COM],
         "ghproxy_org" => vec![ROUTE_GH_PROXY_ORG],
         // ghproxy.net 不转发 GitHub API：检查版本走官方 API，下载走它的文件加速。
         "ghproxy_net" => vec![ROUTE_GH_PROXY_NET],
-        _ => vec![ROUTE_GH_PROXY_COM, ROUTE_GH_PROXY_ORG, ROUTE_OFFICIAL],
+        _ => vec![ROUTE_GH_PROXY_ORG, ROUTE_GH_PROXY_COM, ROUTE_OFFICIAL],
     }
 }
 
@@ -116,15 +116,15 @@ fn download_routes(source: &str, active_id: Option<&str>) -> Vec<Route> {
                 push(r);
             }
         }
+        push(ROUTE_GH_PROXY_ORG);
         push(ROUTE_GH_PROXY_COM);
         push(ROUTE_GH_PROXY_NET);
-        push(ROUTE_GH_PROXY_ORG);
         push(ROUTE_OFFICIAL);
     } else if let Some(r) = route_by_id(source) {
         push(r);
     } else {
-        push(ROUTE_GH_PROXY_COM);
         push(ROUTE_GH_PROXY_ORG);
+        push(ROUTE_GH_PROXY_COM);
         push(ROUTE_OFFICIAL);
     }
     out
@@ -918,7 +918,7 @@ mod tests {
     #[test]
     fn auto_check_prefers_mirrors_then_official() {
         let ids: Vec<&str> = check_routes("auto").iter().map(|r| r.id).collect();
-        assert_eq!(ids, vec!["ghproxy_com", "ghproxy_org", "official"]);
+        assert_eq!(ids, vec!["ghproxy_org", "ghproxy_com", "official"]);
     }
 
     #[test]
@@ -951,7 +951,10 @@ mod tests {
         assert_eq!(sorted.len(), ids.len(), "download routes must be unique");
         // 官方线路不会因为“上次成功”而被排到最前。
         let official_first = download_routes("auto", Some("official"));
-        assert_eq!(official_first.first().map(|r| r.id), Some("ghproxy_com"));
+        assert_eq!(official_first.first().map(|r| r.id), Some("ghproxy_org"));
+        // 实测 gh-proxy.org 最稳：回退顺序里它排在 gh-proxy.com 与仅加速下载的 ghproxy.net 之前。
+        let fallback = download_routes("auto", Some("ghproxy_com"));
+        assert_eq!(fallback.iter().map(|r| r.id).collect::<Vec<_>>(), vec!["ghproxy_com", "ghproxy_org", "ghproxy_net", "official"]);
         assert_eq!(download_routes("ghproxy_com", None).iter().map(|r| r.id).collect::<Vec<_>>(), vec!["ghproxy_com"]);
     }
 
