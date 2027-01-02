@@ -201,6 +201,10 @@ node tools/audit.mjs      # 模板用到但 CSS 未定义的 class
 node tools/wide.mjs       # 宽屏巡检
 ```
 
+### 远程访问（自托管反向中继，跨局域网）
+
+没有公网 IP 的家庭中枢可通过自托管 relay 从外网访问：公网服务器运行 `dwell-relay --bind 0.0.0.0:8790 --token <强随机串>`（可选 `--hub-id`，或环境变量 `RELAY_BIND`/`RELAY_TOKEN`/`RELAY_HUB_ID`），开放端口并**强烈建议用 Caddy/Nginx 反代 HTTPS**；中枢在「我的 → 远程访问」填写 relay 地址（反代后的 HTTPS 地址）、hub_id、token 并启用（也可用 hub.json `remote_access` 段或 `DWELL_RELAY_URL`/`DWELL_RELAY_TOKEN`/`DWELL_RELAY_HUB_ID`），保存后主动出站长轮询 relay。之后用返回的远程访问地址 `https://<relay>/<hub_id>/` 打开前端即可控制与刷新。配置/状态接口：`GET/PUT /api/v1/remote-access`（GET 永不回显 token，只返回 `token_set`）。当前只转发 REST，**WebSocket 暂不转发**：远程模式下前端自动降级为每 3 秒 REST 轮询（状态栏提示「远程中继」，控制与刷新可用，状态同步有数秒延迟）。**relay token 即控制权**，务必使用强随机值并只经 HTTPS 传输；relay 只做转发，不存储业务数据。详见 [`hub/README.md`](hub/README.md) 第 5.1 节。
+
 ## 7. 已知边界
 
 - **认证依赖飞牛统一网关**：网关模式下应用只监听 Unix Socket，身份完全来自网关注入的 `X-Trim-*` 头，没有自己的密码体系；独立 TCP 模式仍不做身份校验、无 TLS，只适合可信局域网。远程访问不要把 8787 直接映射公网。

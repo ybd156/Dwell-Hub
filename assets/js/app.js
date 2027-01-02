@@ -17,7 +17,7 @@
 
   var TABS = [['home', 'home', '首页'], ['smart', 'sparkles', '智能'], ['security', 'shield-check', '安防'], ['energy', 'bolt', '能源'], ['me', 'user', '我的']];
   var TAB_OF = { home: 1, smart: 1, security: 1, energy: 1, me: 1 };
-  var ROUTES = ['home', 'room', 'devices', 'device', 'camera', 'smart', 'security', 'energy', 'messages', 'me', 'family', 'ecosystems', 'accounts', 'add', 'update'];
+  var ROUTES = ['home', 'room', 'devices', 'device', 'camera', 'smart', 'security', 'energy', 'messages', 'me', 'family', 'ecosystems', 'accounts', 'add', 'update', 'remote'];
 
   var current = { name: '', param: '', hash: '' };
   var stack = [], pending = 'push';

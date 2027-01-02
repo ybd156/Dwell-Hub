@@ -606,6 +606,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "dwell-relay"
+version = "2027.102.3"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
 name = "dwell-sim"
 version = "2027.102.3"
 dependencies = [
@@ -678,6 +694,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "axum",
+ "base64 0.22.1",
  "dwell-account",
  "dwell-api",
  "dwell-camera",
@@ -686,6 +703,7 @@ dependencies = [
  "dwell-energy",
  "dwell-gree",
  "dwell-midea",
+ "dwell-relay",
  "dwell-sim",
  "dwell-store",
  "dwell-xiaomi",

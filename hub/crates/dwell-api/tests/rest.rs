@@ -541,3 +541,101 @@ async fn router_accepts_arc_dyn_backend_from_any_owner() {
     let fake: Arc<dyn HubBackend> = FakeBackend::new();
     let _app = dwell_api::router(fake, test_cfg());
 }
+
+#[tokio::test]
+async fn remote_access_get_put_and_token_never_echoed() {
+    let fake = FakeBackend::new();
+    let app = app_with(fake, test_cfg());
+
+    // 初始：未配置、未启用、未连接
+    let (status, body) = call_json(&app, get("/api/v1/remote-access")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["enabled"], false);
+    assert_eq!(body["configured"], false);
+    assert_eq!(body["connected"], false);
+    assert_eq!(body["token_set"], false);
+    assert!(body["relay_url"].is_null());
+    assert!(body["remote_base_url"].is_null());
+
+    // PUT 保存配置（含 token）→ 返回视图不含 token 明文
+    let put = axum::http::Request::builder()
+        .method("PUT")
+        .uri("/api/v1/remote-access")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            json!({"enabled": true, "relay_url": "https://relay.example.com", "hub_id": "home-1", "token": "super-secret"})
+                .to_string(),
+        ))
+        .expect("request");
+    let (status, body) = call_json(&app, put).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["enabled"], true);
+    assert_eq!(body["configured"], true);
+    assert_eq!(body["token_set"], true);
+    assert_eq!(body["relay_url"], "https://relay.example.com");
+    assert_eq!(body["hub_id"], "home-1");
+    assert_eq!(body["remote_base_url"], "https://relay.example.com/home-1");
+    let text = body.to_string();
+    assert!(!text.contains("super-secret"), "响应不得包含 token：{text}");
+    assert!(body.get("token").is_none());
+
+    // GET 同样不回显 token
+    let (status, body) = call_json(&app, get("/api/v1/remote-access")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["token_set"], true);
+    assert!(!body.to_string().contains("super-secret"));
+
+    // 非法 JSON → 统一错误体；错误方法 → 405
+    let bad = axum::http::Request::builder()
+        .method("PUT")
+        .uri("/api/v1/remote-access")
+        .header("content-type", "application/json")
+        .body(Body::from("{not json"))
+        .expect("request");
+    let (status, body) = call_json(&app, bad).await;
+    assert!(status.is_client_error());
+    assert!(body["error"].is_string());
+
+    let del = axum::http::Request::builder()
+        .method("DELETE")
+        .uri("/api/v1/remote-access")
+        .body(Body::empty())
+        .expect("request");
+    let (status, _) = call_json(&app, del).await;
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+}
+
+#[tokio::test]
+async fn remote_access_unsupported_on_bare_backend() {
+    struct Bare;
+    #[async_trait::async_trait]
+    impl HubBackend for Bare {
+        fn snapshot(&self) -> HomeSnapshot {
+            dwell_core::registry::DeviceRegistry::new(dwell_core::registry::HomeInfo::default()).snapshot()
+        }
+        fn subscribe(&self) -> tokio::sync::broadcast::Receiver<dwell_core::registry::RegistryEvent> {
+            tokio::sync::broadcast::channel(1).1
+        }
+        fn adapters(&self) -> Vec<AdapterHealth> {
+            Vec::new()
+        }
+        async fn command(&self, cmd: DeviceCommand) -> Ack {
+            Ack::err(&cmd, AckCode::Unsupported, "x", 0)
+        }
+        fn ping(&self) -> bool {
+            true
+        }
+    }
+    let app = app_with(Arc::new(Bare), test_cfg());
+    let (status, body) = call_json(&app, get("/api/v1/remote-access")).await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
+    assert_eq!(body["error"], "unsupported");
+    let put = axum::http::Request::builder()
+        .method("PUT")
+        .uri("/api/v1/remote-access")
+        .header("content-type", "application/json")
+        .body(Body::from(json!({"enabled": false}).to_string()))
+        .expect("request");
+    let (status, _) = call_json(&app, put).await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
+}

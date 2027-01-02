@@ -8,6 +8,7 @@
 mod account;
 mod config;
 mod hub;
+mod relay_client;
 mod update;
 mod xiaomi_callback;
 
@@ -282,6 +283,7 @@ async fn run_sim(args: &Args) -> anyhow::Result<()> {
         cors_permissive: true,
         gateway: resolve_gateway(args),
     };
+    relay_client::bootstrap(&hub, None, None, &api_cfg, shutdown.clone());
     info!("模拟模式：米家 3 台 + 美的 2 台 + 格力 1 台；设备影子在内存，场景/自动化/安防/消息由中枢本地执行");
     let result = run_until_shutdown(&hub, api_cfg, shutdown.clone(), handles).await;
     shutdown.cancel();
@@ -498,6 +500,13 @@ async fn run_real(args: &Args) -> anyhow::Result<()> {
         cors_permissive: true,
         gateway: resolve_gateway(args),
     };
+    relay_client::bootstrap(
+        &hub,
+        Some(store.clone()),
+        file.remote_access.as_ref(),
+        &api_cfg,
+        shutdown.clone(),
+    );
     let result = run_until_shutdown(&hub, api_cfg, shutdown.clone(), handles).await;
     shutdown.cancel();
     result
