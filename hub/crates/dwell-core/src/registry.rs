@@ -69,6 +69,10 @@ pub enum RegistryEvent {
     AppChanged {
         seq: u64,
     },
+    /// 多家庭列表 / 当前家庭 / 设备归属有变化，客户端应刷新家庭、快照与应用状态。
+    HomesChanged {
+        seq: u64,
+    },
 }
 
 struct Inner {
@@ -269,6 +273,13 @@ impl DeviceRegistry {
     pub fn publish_app_changed(&self) -> u64 {
         let seq = self.bump();
         let _ = self.events.send(RegistryEvent::AppChanged { seq });
+        seq
+    }
+
+    /// 广播“家庭状态已变化”。
+    pub fn publish_homes_changed(&self) -> u64 {
+        let seq = self.bump();
+        let _ = self.events.send(RegistryEvent::HomesChanged { seq });
         seq
     }
 

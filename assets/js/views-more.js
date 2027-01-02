@@ -242,8 +242,9 @@
     return '<div class="page-head"><div><div class="eyebrow">账号与设置</div><h1 class="page-title">我的</h1></div></div>'
       + '<div class="profile-card"><div class="profile-top"><div class="profile-avatar">' + esc(meChar) + '</div><div><div class="profile-name">' + esc(meName) + '</div><div class="profile-role">' + esc(meRole) + '</div></div></div>'
       + '<div class="profile-stats"><div><b>' + QJ.store.devices.length + '</b><span>设备</span></div><div><b>' + QJ.SCENES.length + '</b><span>场景</span></div><div><b>' + QJ.store.automations.length + '</b><span>自动化</span></div><div><b>' + ecoN + '</b><span>生态</span></div></div></div>'
+      + ((QJ.homesLive && QJ.homesLive.meSection) ? QJ.homesLive.meSection() : '')
       + '<div class="menu menu-a">'
-      + menu('home-2', '#E3F4E9', '#1F7A4D', '家庭管理', '仅本机', 'data-go="#/family"')
+      + menu('home-2', '#E3F4E9', '#1F7A4D', '家庭管理', (QJ.live && QJ.live.homes && QJ.live.homes.homes.length ? QJ.live.homes.homes.length + ' 个家庭' : '仅本机'), 'data-go="#/family"')
       + menu('link', '#E4EEFC', '#2E6FD9', '生态接入', ecoN + ' 个已连接', 'data-go="#/ecosystems"')
       + menu('key', '#E4EEFC', '#2E6FD9', '账号绑定', ((QJ.live && QJ.live.accounts && QJ.live.accounts.length) || 0) + ' 个已绑定', 'data-go="#/accounts"')
       + menu('bolt', '#FBEBD3', '#C2781A', '能源与用电', (QJ.platformLive && QJ.platformLive.energyHasData()) ? (QJ.platformLive.energyReadings() + ' 条读数') : '手工导入', 'data-go="#/energy"')
@@ -272,6 +273,7 @@
       try { return new Date(ts).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }); } catch (e) { return '—'; }
     }
     var html = '<div class="nav"><button class="nav-btn" data-back aria-label="返回">' + ic('arrow-left') + '</button><span class="nav-title">账号绑定</span><span class="nav-right"></span></div>'
+      + (QJ.homesLive && live.homeName ? '<div class="sec-note" style="padding:0 16px 6px" data-home-marker="' + esc(live.homeId || '') + '">当前家庭：' + esc(live.homeName) + '</div>' : '')
       + '<div class="add-hero"><div class="radar-ic">' + ic('shield-lock') + '</div><div><b>绑定真实生态账号</b><span>米家走官方 OAuth 授权，格力+ / 美的美居用账号密码登录；中枢只把设备列表与本地控制密钥保存到本机加密 vault。</span></div></div>';
     if (!isLive) {
       html += '<div class="info-card"><div class="info-row"><span>当前状态</span><b>未连接家庭中枢</b></div><div class="info-row"><span>说明</span><b>连接中枢后才可使用账号绑定</b></div></div>';
@@ -403,6 +405,7 @@
     return '<div class="nav"><button class="nav-btn" data-back aria-label="返回">' + ic('arrow-left') + '</button><span class="nav-title">家庭管理</span><span class="nav-right"></span></div>'
       + '<div class="home-card"><div class="home-card-top"><div class="icon-tile" style="--tb:#E3F4E9;--tc:#1F7A4D">' + ic('home-2') + '</div><div><div class="home-card-name">' + esc(homeTitle) + '</div><div class="home-card-addr">' + ic('building') + (isLive ? '本地中枢' : '杭州市西湖区') + ' · ' + QJ.ROOMS.length + ' 个房间</div></div></div>'
       + '<div class="home-card-stats"><div><b>' + QJ.store.devices.length + '</b><span> 台设备</span></div><i>·</i><div><b>' + members.length + '</b><span> 位成员</span></div><i>·</i><div><b>' + QJ.ROOMS.length + '</b><span> 个房间</span></div></div></div>'
+      + ((QJ.homesLive && QJ.homesLive.section) ? QJ.homesLive.section() : '')
       + '<div class="sec-head sh-mem"><h2 class="sec-title">家庭成员</h2><span class="sec-note">' + (isFnos ? '飞牛统一账号' : '本机账户') + '</span></div>'
       + '<div class="card list mem-list">' + members.map(function (m) {
         return '<div class="member-row"><div class="m-avatar" style="--ab:' + m.ab + ';--ac:' + m.ac + '">' + m.init + '</div><div class="m-main"><div class="m-name">' + m.name + (m.me ? '<span class="me-tag">我</span>' : '') + '</div><div class="m-sub">' + m.sub + '</div></div><span class="role-chip ' + m.cls + '">' + m.role + '</span></div>';
