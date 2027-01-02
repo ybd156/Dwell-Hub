@@ -7,8 +7,9 @@ use dwell_core::app::{AppError, AppState, Automation, RunReport, Scene, Security
 use dwell_core::model::{Ack, Device, DeviceCommand};
 use dwell_core::registry::{HomeSnapshot, RegistryEvent};
 use dwell_camera::{
-    CameraConfig, CameraError, CameraEvent, CameraInfo, DiscoveredCamera, GbPlatformInfo,
-    LiveSubscription, PtzCommand, PtzPreset, RecordingSegment, TalkSession,
+    CameraConfig, CameraError, CameraEvent, CameraEventRecord, CameraInfo, DiscoveredCamera, EventFilter,
+    GbPlatformInfo, LiveSubscription, NvrOverview, PtzCommand, PtzPreset, RecordingFilter, RecordingSegment,
+    TalkSession,
 };
 use dwell_core::AdapterHealth;
 use serde::{Deserialize, Serialize};
@@ -606,5 +607,30 @@ pub trait HubBackend: Send + Sync + 'static {
     /// 摄像头主动事件（移动侦测等）。不支持事件的后端返回 `None`。
     fn camera_subscribe_events(&self) -> Option<broadcast::Receiver<CameraEvent>> {
         None
+    }
+
+    /// 事件中心：移动侦测 / 报警事件列表（含快照文件名与关联录像片段）。
+    async fn camera_events(&self, _filter: EventFilter) -> Result<Vec<CameraEventRecord>, CameraError> {
+        Err(CameraError::Unsupported("backend does not support cameras".into()))
+    }
+
+    /// 读取事件快照图片字节。
+    async fn camera_event_thumbnail(&self, _event_id: &str) -> Result<Vec<u8>, CameraError> {
+        Err(CameraError::Unsupported("backend does not support cameras".into()))
+    }
+
+    /// NVR 统一时间轴：跨摄像头录像段（可按摄像头 / 通道 / 时间筛选）。
+    async fn nvr_recordings(&self, _filter: RecordingFilter) -> Result<Vec<RecordingSegment>, CameraError> {
+        Err(CameraError::Unsupported("backend does not support cameras".into()))
+    }
+
+    /// NVR 总览：摄像头、存储用量、事件统计与最近事件。
+    async fn nvr_overview(&self) -> Result<NvrOverview, CameraError> {
+        Err(CameraError::Unsupported("backend does not support cameras".into()))
+    }
+
+    /// 立即执行一次录像保留清理，返回被清理的片段。
+    async fn camera_cleanup(&self) -> Result<Vec<RecordingSegment>, CameraError> {
+        Err(CameraError::Unsupported("backend does not support cameras".into()))
     }
 }

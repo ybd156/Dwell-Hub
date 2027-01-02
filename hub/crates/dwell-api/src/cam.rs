@@ -29,7 +29,8 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use futures_util::{SinkExt, StreamExt};
 use dwell_camera::{
-    CameraConfig, CameraError, LiveMsg, LiveSubscription, Protocol, PtzCommand, TalkSession,
+    CameraConfig, CameraError, CameraEventKind, EventFilter, LiveMsg, LiveSubscription, Protocol, PtzCommand,
+    RecordingFilter, TalkSession,
 };
 use serde::Deserialize;
 use tokio::sync::broadcast::error::RecvError;
@@ -448,4 +449,128 @@ async fn talk_socket(socket: WebSocket, session: TalkSession) {
     }
     // 连接关闭 → 释放会话，对讲任务发送 BYE 并退出
     drop(session);
+}
+
+// ====================================================================== 事件中心 / NVR
+
+/// 事件列表查询参数：`?camera_id=&kind=motion&from=&to=&limit=`
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct EventQuery {
+    camera_id: Option<String>,
+    kind: Option<String>,
+    /// 只返回结束时间（进行中按当前时间）不早于该毫秒时间戳的事件
+    from: Option<i64>,
+    /// 只返回开始时间不晚于该毫秒时间戳的事件
+    to: Option<i64>,
+    limit: Option<usize>,
+}
+
+/// 录像时间轴查询参数：`?camera_id=&channel=&from=&to=&limit=`
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct TimelineQuery {
+    camera_id: Option<String>,
+    channel: Option<String>,
+    from: Option<i64>,
+    to: Option<i64>,
+    limit: Option<usize>,
+}
+
+fn non_empty(v: Option<String>) -> Option<String> {
+    v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+fn bad_request(msg: &str) -> Response {
+    ErrorBody::new("invalid", msg.to_string()).respond(StatusCode::UNPROCESSABLE_ENTITY)
+}
+
+/// `GET /api/v1/events`：事件中心列表（移动侦测 / 报警事件，最新在前，含关联录像片段）。
+pub(crate) async fn list_events(State(state): State<AppState>, Query(q): Query<EventQuery>) -> Response {
+    let kind = match non_empty(q.kind).as_deref() {
+        None | Some("all") => None,
+        Some("motion") => Some(CameraEventKind::Motion),
+        Some(other) => return bad_request(&format!("未知的事件类型 `{other}`")),
+    };
+    if let (Some(from), Some(to)) = (q.from, q.to) {
+        if from > to {
+            return bad_request("from 不能晚于 to");
+        }
+    }
+    let filter = EventFilter {
+        camera_id: non_empty(q.camera_id),
+        kind,
+        from: q.from,
+        to: q.to,
+        limit: Some(q.limit.unwrap_or(200).min(500)),
+    };
+    match state.backend.camera_events(filter).await {
+        Ok(events) => Json(serde_json::json!({ "events": events })).into_response(),
+        Err(e) => cam_error(e),
+    }
+}
+
+/// `GET /api/v1/events/{id}/thumbnail`：事件快照图片。
+pub(crate) async fn event_thumbnail(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    match state.backend.camera_event_thumbnail(&id).await {
+        Ok(data) => {
+            let ctype = sniff_image_type(&data).to_string();
+            (
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, ctype),
+                    (header::CACHE_CONTROL, "private, max-age=86400".to_string()),
+                ],
+                data,
+            )
+                .into_response()
+        }
+        Err(e) => cam_error(e),
+    }
+}
+
+/// `GET /api/v1/nvr`：NVR 总览（摄像头 / 通道、录像计划、存储用量、事件统计与最近事件）。
+pub(crate) async fn nvr_overview(State(state): State<AppState>) -> Response {
+    match state.backend.nvr_overview().await {
+        Ok(ov) => Json(ov).into_response(),
+        Err(e) => cam_error(e),
+    }
+}
+
+/// `GET /api/v1/nvr/recordings`：NVR 统一时间轴（跨摄像头录像段，按开始时间倒序）。
+pub(crate) async fn nvr_recordings(State(state): State<AppState>, Query(q): Query<TimelineQuery>) -> Response {
+    if let (Some(from), Some(to)) = (q.from, q.to) {
+        if from > to {
+            return bad_request("from 不能晚于 to");
+        }
+    }
+    let filter = RecordingFilter {
+        camera_id: non_empty(q.camera_id),
+        channel: non_empty(q.channel),
+        from: q.from,
+        to: q.to,
+        limit: Some(q.limit.unwrap_or(300).min(1000)),
+    };
+    match state.backend.nvr_recordings(filter).await {
+        Ok(list) => {
+            let total = list.len();
+            Json(serde_json::json!({ "recordings": list, "total": total, "generated_at": dwell_camera::now_ms() }))
+                .into_response()
+        }
+        Err(e) => cam_error(e),
+    }
+}
+
+/// `POST /api/v1/nvr/cleanup`：立即按录像计划执行一次保留清理，返回被清理的片段。
+pub(crate) async fn nvr_cleanup(State(state): State<AppState>) -> Response {
+    match state.backend.camera_cleanup().await {
+        Ok(removed) => {
+            let freed_bytes: u64 = removed.iter().map(|s| s.size_bytes).sum();
+            Json(serde_json::json!({
+                "removed": removed,
+                "removed_count": removed.len(),
+                "freed_bytes": freed_bytes,
+            }))
+            .into_response()
+        }
+        Err(e) => cam_error(e),
+    }
 }

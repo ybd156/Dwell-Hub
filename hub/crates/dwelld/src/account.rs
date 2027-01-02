@@ -11,8 +11,9 @@
 
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use dwell_account::gree::{GreeClient, GreeRegion};
 use dwell_account::midea::MideaCloudClient;
@@ -2180,6 +2181,66 @@ pub fn spawn_renewal_scheduler(
 
 /// 启动时恢复已绑定的适配器（在 `run_real` 中、`Hub::new` 之前调用）。
 /// 为绑定中的某台待接入设备补全局域网 IP，并立刻按最新配置启动（或替换）适配器。
+/// 后台自动重试尚未找到局域网地址的格力/美的设备。
+///
+/// 绑定当时设备可能刚好离线、路由器还没发 DHCP 租约，或者用户后来才把设备接到同一网段。
+/// 这里每 45 秒最多触发一轮自动发现，发现到就复用 `attach_account_device` 的自动匹配逻辑接入；
+/// 找不到就保持原状，不会反复重建适配器或打扰用户。
+static HEAL_RUNNING: AtomicBool = AtomicBool::new(false);
+static HEAL_LAST_MS: AtomicU64 = AtomicU64::new(0);
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+pub fn heal_pending_accounts(hub: &Hub, store: &Arc<Store>) {
+    let has_pending = ["gree", "midea"].iter().any(|eco| {
+        load_binding(store, eco)
+            .ok()
+            .flatten()
+            .map(|b| b.devices.iter().any(|d| d.has_key && d.ip.is_none()))
+            .unwrap_or(false)
+    });
+    if !has_pending {
+        return;
+    }
+    let now = now_epoch_ms();
+    let last = HEAL_LAST_MS.load(Ordering::Relaxed);
+    if now.saturating_sub(last) < 45_000 {
+        return;
+    }
+    if HEAL_RUNNING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    HEAL_LAST_MS.store(now, Ordering::Relaxed);
+    let Some(hub_arc) = hub.arc() else {
+        HEAL_RUNNING.store(false, Ordering::SeqCst);
+        return;
+    };
+    let store = store.clone();
+    tokio::spawn(async move {
+        for eco in ["gree", "midea"] {
+            let Ok(Some(binding)) = load_binding(&store, eco) else { continue };
+            for d in binding.devices.iter().filter(|d| d.has_key && d.ip.is_none()) {
+                let req = AttachDeviceRequest {
+                    device_id: d.device_id.clone(),
+                    ip: String::new(),
+                    port: None,
+                };
+                match attach_account_device(&hub_arc, &store, eco, req).await {
+                    Ok(res) => {
+                        info!(eco, device = %d.device_id, added = res.added_devices, "待接入设备自动发现并接入成功");
+                    }
+                    Err(e) => {
+                        tracing::debug!(eco, device = %d.device_id, error = %e, "待接入设备暂未发现，稍后重试");
+                    }
+                }
+            }
+        }
+        HEAL_RUNNING.store(false, Ordering::SeqCst);
+    });
+}
+
 pub async fn attach_account_device(
     hub: &Hub,
     store: &Arc<Store>,

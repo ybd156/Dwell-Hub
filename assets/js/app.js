@@ -660,6 +660,24 @@
         });
         break;
       }
+      case 'attach-auto': {
+        if (QJS.attachAuto && QJS.attachAuto.busy) break;
+        var aaEco = el.getAttribute('data-eco') || '';
+        var aaDev = el.getAttribute('data-device') || '';
+        QJS.attachAuto = { eco: aaEco, deviceId: aaDev, busy: true };
+        paint(true);
+        QJ.live.attachAccountDevice(aaEco, { device_id: aaDev, ip: '' }).then(function (res) {
+          QJS.attachAuto = null;
+          if (res && res.ok) {
+            toast('已自动发现并接入 · 正在连接设备');
+            setTimeout(function () { if (current.name === 'accounts') paint(true); }, 1800);
+          } else {
+            toast((res && res.message) || '局域网暂未发现这台设备，可稍后重试或手工填写 IP', true);
+            if (current.name === 'accounts') paint(true);
+          }
+        });
+        break;
+      }
       case 'attach-open': {
         QJS.attach = {
           eco: el.getAttribute('data-eco') || '',

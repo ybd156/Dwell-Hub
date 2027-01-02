@@ -49,8 +49,9 @@ pub use backend::{
     PendingDevice,
 };
 pub use dwell_camera::{
-    CameraConfig, CameraError, CameraEvent, CameraEventKind, CameraInfo, CameraProfileView, DiscoveredCamera, GbConfigView,
-    GbChannel, GbConfig, GbPlatformInfo, LiveMsg, LiveSubscription, Protocol, PtzCommand, PtzPreset,
+    CameraConfig, CameraError, CameraEvent, CameraEventKind, CameraEventRecord, CameraInfo, CameraProfileView,
+    CameraStorage, DiscoveredCamera, EventClip, EventFilter, GbConfigView, GbChannel, GbConfig, GbPlatformInfo,
+    LiveMsg, LiveSubscription, NvrOverview, NvrStorage, Protocol, PtzCommand, PtzPreset, RecordMode, RecordingFilter,
     RecordingSegment, TalkSession,
 };
 pub use config::{ApiConfig, GatewayConfig};
@@ -237,6 +238,11 @@ fn build_router(
         .route("/cameras/{id}/recordings", get(cam::camera_recordings))
         .route("/cameras/{id}/recordings/{segment}/file", get(cam::camera_recording_file))
         .route("/cameras/{id}/talk", get(cam::camera_talk))
+        .route("/events", get(cam::list_events))
+        .route("/events/{id}/thumbnail", get(cam::event_thumbnail))
+        .route("/nvr", get(cam::nvr_overview))
+        .route("/nvr/recordings", get(cam::nvr_recordings))
+        .route("/nvr/cleanup", post(cam::nvr_cleanup))
         .route("/setup", get(setup::get_setup))
         .route("/setup/complete", post(setup::complete_setup))
         .route("/update", get(update::get_update))

@@ -8,8 +8,13 @@
 //! - 云台：ONVIF PTZ ContinuousMove / Stop / GotoHomePosition；
 //! - GB28181 平台侧：内置 SIP 服务（UDP），负责 REGISTER 鉴权、Keepalive、Catalog 目录、INVITE/BYE。
 //!
-//! 暂不支持：H.265 的浏览器实时预览（会正常探测出编码与分辨率，但 `live=false`）、录像回放、
-//! 云台预置位管理、对讲、移动侦测事件订阅。
+//! - 录像计划与存储：每台摄像头可配 `record_mode`（关闭 / 全天 / 仅移动侦测）、`retention_days`、
+//!   `max_storage_mb`，由 `CameraManager::enforce_retention`（或 `spawn_maintenance` 定时任务）清理最旧片段；
+//! - 事件联动：移动侦测 / 报警事件自动抓图存 `<录像目录>/thumbnails/`，事件索引存 `<录像目录>/events.json`，
+//!   查询事件时按时间重叠把录像段标记为事件片段；
+//! - NVR 聚合：跨摄像头统一时间轴（`CameraManager::timeline`）与总览（`CameraManager::overview`）。
+//!
+//! 暂不支持：H.265 的浏览器实时预览（会正常探测出编码与分辨率，但 `live=false`）。
 
 pub mod auth;
 pub mod gb28181;
@@ -159,18 +164,75 @@ pub struct CameraConfig {
     pub profile_token: Option<String>,
     #[serde(default)]
     pub gb: Option<GbConfig>,
-    /// 接入后自动录像（分段 fMP4 存中枢本地磁盘）。默认关闭。
+    /// 旧字段：接入后自动录像。等价于 `record_mode = always`；`record_mode` 为 `off` 且 `record=true`
+    /// 时按 `always` 归一化，归一化后始终等于 `record_mode != off`。
     #[serde(default)]
     pub record: bool,
+    /// 录像计划：`off` 关闭（仅手动录像）/ `always` 全天连续 / `motion` 仅移动侦测事件触发。
+    #[serde(default)]
+    pub record_mode: RecordMode,
+    /// 录像保留天数（1–3650）：结束时间早于「现在 − N 天」的片段会被自动清理。`None` = 不按时间清理。
+    #[serde(default)]
+    pub retention_days: Option<u32>,
+    /// 单摄像头录像最大占用（MB，1–1048576）：超过后从最旧片段开始清理（至少保留最新一段）。
+    #[serde(default)]
+    pub max_storage_mb: Option<u64>,
+}
+
+/// 录像计划模式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum RecordMode {
+    /// 关闭自动录像（仍可手动开始/停止）
+    #[default]
+    Off,
+    /// 全天连续录像
+    Always,
+    /// 仅移动侦测 / 报警事件触发时录像
+    Motion,
+}
+
+impl RecordMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            RecordMode::Off => "off",
+            RecordMode::Always => "always",
+            RecordMode::Motion => "motion",
+        }
+    }
+
+    /// 是否启用了自动录像（全天或移动侦测）。
+    pub fn is_on(&self) -> bool {
+        !matches!(self, RecordMode::Off)
+    }
 }
 
 impl CameraConfig {
+    /// 归一化录像计划：兼容旧字段 `record`（`record=true` 且 `record_mode` 缺省 → `always`），
+    /// 并把 `record` 同步为 `record_mode != off`。
+    pub fn normalize_plan(&mut self) {
+        if self.record_mode == RecordMode::Off && self.record {
+            self.record_mode = RecordMode::Always;
+        }
+        self.record = self.record_mode.is_on();
+    }
+
     pub fn validate(&self) -> Result<()> {
         if self.name.trim().is_empty() {
             return Err(CameraError::Invalid("摄像头名称不能为空".into()));
         }
         if self.port == Some(0) {
             return Err(CameraError::Invalid("端口必须在 1-65535 之间".into()));
+        }
+        if let Some(d) = self.retention_days {
+            if d == 0 || d > 3650 {
+                return Err(CameraError::Invalid("录像保留天数应在 1-3650 天之间".into()));
+            }
+        }
+        if let Some(mb) = self.max_storage_mb {
+            if mb == 0 || mb > 1_048_576 {
+                return Err(CameraError::Invalid("最大录像存储应在 1-1048576 MB 之间".into()));
+            }
         }
         if let Some(u) = self.snapshot_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             let lower = u.to_ascii_lowercase();
@@ -352,6 +414,18 @@ pub struct CameraInfo {
     /// 接入后自动录像（配置项回显）
     #[serde(default)]
     pub record: bool,
+    /// 录像计划模式（配置项回显）
+    #[serde(default)]
+    pub record_mode: RecordMode,
+    /// 录像保留天数（配置项回显）
+    #[serde(default)]
+    pub retention_days: Option<u32>,
+    /// 单摄像头录像最大占用 MB（配置项回显）
+    #[serde(default)]
+    pub max_storage_mb: Option<u64>,
+    /// 录像存储用量（读取录像索引后填充）
+    #[serde(default)]
+    pub storage: CameraStorage,
     /// 抓图地址（配置项或设备返回，密码已脱敏）
     #[serde(default)]
     pub snapshot_url: Option<String>,
@@ -373,6 +447,9 @@ impl CameraInfo {
     /// 把配置里用于回显的字段写入视图（密码不出现在视图中；URL 中的密码脱敏为 `***`）。
     pub fn apply_config_view(&mut self, cfg: &CameraConfig) {
         self.record = cfg.record;
+        self.record_mode = cfg.record_mode;
+        self.retention_days = cfg.retention_days;
+        self.max_storage_mb = cfg.max_storage_mb;
         self.username = cfg
             .username
             .as_deref()
@@ -488,6 +565,121 @@ pub struct CameraEvent {
     pub channel: Option<String>,
     /// Unix 毫秒
     pub ts: i64,
+}
+
+/// 一台摄像头的录像存储用量（由录像索引统计得出）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct CameraStorage {
+    /// 该摄像头录像文件占用字节数
+    pub used_bytes: u64,
+    /// 录像段数
+    pub segment_count: usize,
+    /// 最早一段的开始时间（Unix 毫秒）
+    #[serde(default)]
+    pub oldest_ms: Option<i64>,
+    /// 最新一段的结束时间（Unix 毫秒）
+    #[serde(default)]
+    pub newest_ms: Option<i64>,
+    /// 是否已配置录像目录
+    #[serde(default)]
+    pub configured: bool,
+}
+
+/// 事件关联的录像片段（事件时间区间与录像段时间区间重叠）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventClip {
+    pub segment_id: String,
+    pub camera_id: String,
+    /// 片段开始时间（Unix 毫秒）
+    pub started_at: i64,
+    /// 片段结束时间（Unix 毫秒）
+    pub ended_at: i64,
+}
+
+/// 一次事件（移动侦测 / 报警）的持久化记录：事件中心查询、快照与回放定位。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CameraEventRecord {
+    /// 事件 id（`evt-<毫秒>-<随机>`）
+    pub id: String,
+    pub camera_id: String,
+    pub camera_name: String,
+    #[serde(default)]
+    pub room_name: Option<String>,
+    pub kind: CameraEventKind,
+    #[serde(default)]
+    pub channel: Option<String>,
+    /// 事件开始时间（Unix 毫秒）
+    pub started_at: i64,
+    /// 事件结束时间（Unix 毫秒；进行中为 `None`）
+    #[serde(default)]
+    pub ended_at: Option<i64>,
+    /// 最近一次触发时间（同一事件合并重复上报）
+    #[serde(default)]
+    pub last_at: i64,
+    /// 事件快照文件名（位于 `<录像目录>/thumbnails/` 下）
+    #[serde(default)]
+    pub thumbnail: Option<String>,
+    /// 与该事件时间重叠的录像片段（查询时按录像索引实时计算）
+    #[serde(default)]
+    pub clips: Vec<EventClip>,
+    /// 是否仍在进行
+    #[serde(default)]
+    pub active: bool,
+}
+
+/// 事件列表筛选条件。
+#[derive(Debug, Clone, Default)]
+pub struct EventFilter {
+    pub camera_id: Option<String>,
+    pub kind: Option<CameraEventKind>,
+    /// 只返回结束时间（进行中按当前时间）不早于 `from` 的事件（Unix 毫秒）
+    pub from: Option<i64>,
+    /// 只返回开始时间不晚于 `to` 的事件（Unix 毫秒）
+    pub to: Option<i64>,
+    pub limit: Option<usize>,
+}
+
+/// NVR 录像时间轴筛选条件。
+#[derive(Debug, Clone, Default)]
+pub struct RecordingFilter {
+    pub camera_id: Option<String>,
+    pub channel: Option<String>,
+    /// 片段结束时间不早于 `from`（Unix 毫秒）
+    pub from: Option<i64>,
+    /// 片段开始时间不晚于 `to`（Unix 毫秒）
+    pub to: Option<i64>,
+    pub limit: Option<usize>,
+}
+
+/// NVR 汇总存储用量。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct NvrStorage {
+    pub used_bytes: u64,
+    pub segment_count: usize,
+    #[serde(default)]
+    pub oldest_ms: Option<i64>,
+    #[serde(default)]
+    pub newest_ms: Option<i64>,
+    /// 是否已配置录像目录
+    #[serde(default)]
+    pub configured: bool,
+}
+
+/// NVR 聚合总览：所有摄像头（含通道、录像计划、存储用量）、汇总存储与最近事件。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct NvrOverview {
+    pub cameras: Vec<CameraInfo>,
+    pub storage: NvrStorage,
+    /// 当前在线摄像头数
+    pub online_count: usize,
+    /// 正在录像的摄像头数
+    pub recording_count: usize,
+    /// 事件索引中的事件总数
+    pub event_count: usize,
+    /// 最近事件（最新在前，最多 10 条）
+    pub recent_events: Vec<CameraEventRecord>,
+    /// 生成时间（Unix 毫秒）
+    pub generated_at: i64,
 }
 
 /// 云台指令。

@@ -98,6 +98,12 @@
     if (c.fps) rows.push(['帧率', esc(c.fps) + ' fps']);
     if (c.bitrate_kbps) rows.push(['码率', esc(c.bitrate_kbps) + ' kbps']);
     if (c.transcoding) rows.push(['实时转码', 'ffmpeg · H.265 → H.264']);
+    var plan = ({ off: '关闭', always: '全天录像', motion: '仅移动侦测' })[c.record_mode || (c.record ? 'always' : 'off')] || '关闭';
+    var planBits = [plan];
+    if (c.retention_days) planBits.push('保留 ' + esc(c.retention_days) + ' 天');
+    if (c.max_storage_mb) planBits.push('上限 ' + esc(c.max_storage_mb) + ' MB');
+    rows.push(['录像计划', esc(planBits.join(' · '))]);
+    if (c.storage) rows.push(['存储用量', esc(fmtSize(c.storage.used_bytes || 0)) + ' · ' + esc(c.storage.segment_count || 0) + ' 段']);
     if (c.profiles && c.profiles.length) {
       var curP = null;
       for (var pi = 0; pi < c.profiles.length; pi++) if (c.profiles[pi].current) curP = c.profiles[pi];
@@ -725,7 +731,18 @@
   }
 
   function recordRow() {
-    return switchRow('lcam-record', '接入后自动录像', '实时流同时分段保存到中枢本地磁盘（约 60 秒一段，fMP4）', !!(S.editing && S.editing.record));
+    var c = S.editing || {};
+    var mode = c.record_mode || (c.record ? 'always' : 'off');
+    return switchRow('lcam-record', '开启录像', '实时流分段保存到中枢本地磁盘（约 60 秒一段，MP4）；移动侦测事件会自动抓图并标记事件片段', !!(S.editing && S.editing.record))
+      + '<div class="field lcam-field" data-field="lcam-record-mode"><label for="lcam-record-mode">录像模式</label><select id="lcam-record-mode">'
+      + '<option value="always"' + (mode === 'always' ? ' selected' : '') + '>全天录像</option>'
+      + '<option value="motion"' + (mode === 'motion' ? ' selected' : '') + '>仅移动侦测（事件触发录像）</option>'
+      + '<option value="off"' + (mode === 'off' ? ' selected' : '') + '>关闭</option></select></div>'
+      + '<div class="lcam-row">'
+      + field('lcam-retention', '保留天数', { type: 'number', inputmode: 'numeric', placeholder: '如 7，留空不限', opt: true })
+      + field('lcam-maxmb', '容量上限 MB', { type: 'number', inputmode: 'numeric', placeholder: '如 2048，留空不限', opt: true })
+      + '</div>'
+      + '<p class="lcam-hint">自动清理最旧的录像片段：按保留天数或容量上限先到者执行；都留空则不自动清理。</p>';
   }
 
   function addSheet() {
@@ -845,6 +862,10 @@
     }
     var rec = document.getElementById('lcam-record');
     if (rec) rec.checked = !!c.record;
+    var modeEl = document.getElementById('lcam-record-mode');
+    if (modeEl) modeEl.value = c.record_mode || (c.record ? 'always' : 'off');
+    setVal('lcam-retention', c.retention_days ? String(c.retention_days) : '');
+    setVal('lcam-maxmb', c.max_storage_mb ? String(c.max_storage_mb) : '');
   }
 
   // 读取表单 → { cfg } 或 { field, error }
@@ -863,8 +884,22 @@
     }
     var room = selectedValue('lcam-room');
     if (val('lcam-room') === '__custom' && !room) return bad('lcam-room-custom', '请填写自定义房间名称');
-    var cfg = { name: name, room_name: room || null, protocol: p, record: checked('lcam-record') };
+    var recOn = checked('lcam-record');
+    var modeVal = val('lcam-record-mode');
+    var recMode = recOn ? (modeVal === 'motion' ? 'motion' : 'always') : 'off';
+    var cfg = { name: name, room_name: room || null, protocol: p, record: recMode !== 'off', record_mode: recMode };
     if (c && c.id) cfg.id = c.id;
+    var retRaw = val('lcam-retention'), maxRaw = val('lcam-maxmb');
+    if (retRaw) {
+      var retN = Number(retRaw);
+      if (!isFinite(retN) || Math.floor(retN) !== retN || retN < 1 || retN > 3650) return bad('lcam-retention', '保留天数需为 1–3650 的整数');
+      cfg.retention_days = retN;
+    }
+    if (maxRaw) {
+      var maxN = Number(maxRaw);
+      if (!isFinite(maxN) || Math.floor(maxN) !== maxN || maxN < 1 || maxN > 1048576) return bad('lcam-maxmb', '容量上限需为 1–1048576 的整数（MB）');
+      cfg.max_storage_mb = maxN;
+    }
 
     if (p === 'onvif') {
       var host = val('lcam-host');

@@ -388,6 +388,8 @@ async fn run_real(args: &Args) -> anyhow::Result<()> {
     // 录像片段落在 <data_dir>/recordings/<摄像头 id>/，索引为 recordings/index.json。
     let cameras = Arc::new(dwell_camera::CameraManager::new());
     cameras.set_recordings_dir(data_dir.join("recordings")).await;
+    // 每 5 分钟按各摄像头录像计划（保留天数 / 容量上限）清理最旧片段。
+    cameras.spawn_maintenance(std::time::Duration::from_secs(300));
     let saved_cams: Vec<dwell_camera::CameraConfig> = store
         .get_setting(hub::CAMERAS_SETTING_KEY)
         .ok()

@@ -811,6 +811,45 @@
   live.cameraRecordingUrl = function (id, segId) {
     return apiUrl('/api/v1/cameras/' + encodeURIComponent(id) + '/recordings/' + encodeURIComponent(segId) + '/file');
   };
+  /* ---------------- 事件中心 / NVR ---------------- */
+  function qs(params) {
+    var parts = [];
+    for (var k in params || {}) {
+      var v = params[k];
+      if (v === undefined || v === null || v === '') continue;
+      parts.push(encodeURIComponent(k) + '=' + encodeURIComponent(v));
+    }
+    return parts.length ? '?' + parts.join('&') : '';
+  }
+  live.cameraEvents = function (id, params) {
+    var p = {};
+    if (id) p.camera_id = id;
+    for (var k in params || {}) if (params[k] !== undefined && params[k] !== null && params[k] !== '') p[k] = params[k];
+    return fetchJSON('/api/v1/events' + qs(p), {}, 8000).then(function (r) {
+      if (r.ok && Array.isArray(r.body && r.body.events)) return { ok: true, list: r.body.events };
+      return { ok: false, message: apiMessage(r), list: [] };
+    }).catch(function (err) { return { ok: false, message: String((err && err.message) || err), list: [] }; });
+  };
+  live.cameraEventThumbnailUrl = function (eventId) {
+    return apiUrl('/api/v1/events/' + encodeURIComponent(eventId) + '/thumbnail');
+  };
+  live.nvrOverview = function () {
+    return fetchJSON('/api/v1/nvr', {}, 8000).then(function (r) {
+      if (r.ok && r.body) return { ok: true, data: r.body };
+      return { ok: false, message: apiMessage(r), data: null };
+    }).catch(function (err) { return { ok: false, message: String((err && err.message) || err), data: null }; });
+  };
+  live.nvrRecordings = function (params) {
+    return fetchJSON('/api/v1/nvr/recordings' + qs(params), {}, 8000).then(function (r) {
+      if (r.ok && Array.isArray(r.body && r.body.recordings)) return { ok: true, list: r.body.recordings, total: r.body.total };
+      return { ok: false, message: apiMessage(r), list: [] };
+    }).catch(function (err) { return { ok: false, message: String((err && err.message) || err), list: [] }; });
+  };
+  live.nvrCleanup = function () {
+    return sendJSON('POST', '/api/v1/nvr/cleanup', {}, 15000).then(function (r) {
+      return r.ok ? { ok: true, removed: r.body.removed || [], freed_bytes: r.body.freed_bytes || 0 } : { ok: false, message: apiMessage(r) };
+    }).catch(cameraFail);
+  };
 
   live.runScene = function (id) {
     if (live.mode !== 'live') return Promise.resolve(null);

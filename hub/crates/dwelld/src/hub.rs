@@ -1350,6 +1350,9 @@ impl HubBackend for Hub {
             Some(store) => {
                 let xiaomi_connected = self.eco_health(Eco::Mijia).map(|h| h.connected).unwrap_or(false);
                 crate::account::reconcile_xiaomi_binding(store, xiaomi_connected);
+                // 账号页每次刷新顺带触发一轮节流的自动发现：之前绑定过但当时不在局域网的设备，
+                // 只要后来上线就会被自动接入，不再需要用户手点“填写 IP”。
+                crate::account::heal_pending_accounts(self, store);
                 let mut bindings = crate::account::list_bindings(store);
                 // 账号页展示的“已接入设备数”以本地注册表为准：适配器真正连上并拉到
                 // 设备后才会体现在这里，而不是只信绑定当时云端返回的总数。
@@ -1377,7 +1380,9 @@ impl HubBackend for Hub {
                     }
                     // 云端总数（曾为 19）包含网关自身、未挂到中枢/仅蓝牙/未对本地暴露的设备；
                     // 页面统一展示本地实际纳管数，避免“我的”写 12、账号页写 12/19 的对不上。
-                    if connected > 0 {
+                    // 米家云端清单含网关、仅蓝牙与子设备，总数统一按本地实际纳管数展示；
+                    // 格力/美的云端清单就是真实设备总数，保留原值，避免「2/2 已连接」却列出 3 台的矛盾。
+                    if connected > 0 && matches!(binding.ecosystem.as_str(), "xiaomi" | "mijia") {
                         binding.devices = connected;
                     }
                 }
@@ -1632,6 +1637,47 @@ impl HubBackend for Hub {
 
     fn camera_subscribe_events(&self) -> Option<broadcast::Receiver<CameraEvent>> {
         self.cameras.as_ref().map(|c| c.subscribe_events())
+    }
+
+    async fn camera_events(
+        &self,
+        filter: dwell_camera::EventFilter,
+    ) -> Result<Vec<dwell_camera::CameraEventRecord>, CameraError> {
+        match &self.cameras {
+            Some(c) => Ok(c.events(&filter).await),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    async fn camera_event_thumbnail(&self, event_id: &str) -> Result<Vec<u8>, CameraError> {
+        match &self.cameras {
+            Some(c) => c.event_thumbnail(event_id).await,
+            None => Err(CameraError::NotFound(format!("事件 {event_id}"))),
+        }
+    }
+
+    async fn nvr_recordings(
+        &self,
+        filter: dwell_camera::RecordingFilter,
+    ) -> Result<Vec<dwell_camera::RecordingSegment>, CameraError> {
+        match &self.cameras {
+            Some(c) => Ok(c.timeline(&filter).await),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    async fn nvr_overview(&self) -> Result<dwell_camera::NvrOverview, CameraError> {
+        match &self.cameras {
+            Some(c) => Ok(c.overview().await),
+            None => Ok(dwell_camera::NvrOverview { generated_at: dwell_core::now_ms(), ..Default::default() }),
+        }
+    }
+
+    async fn camera_cleanup(&self) -> Result<Vec<dwell_camera::RecordingSegment>, CameraError> {
+        match &self.cameras {
+            Some(c) => Ok(c.enforce_retention().await),
+            None => Ok(Vec::new()),
+        }
     }
 
     async fn setup_status(&self) -> Result<dwell_api::SetupStatus, AppError> {

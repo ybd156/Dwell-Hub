@@ -112,27 +112,9 @@
 
   /* ================================================================ NVR 录像机 */
   QJV.nvr = function (d) {
-    var tm = QJ.typeMeta(d), cams = QJ.store.devices.filter(function (x) { return x.type === 'camera' && x.nvr; });
-    var used = cams.filter(function (x) { return x.online !== false; }).length;
-    var pct = Math.round(d.storageUsed / d.storageTotal * 100);
-    var chs = '';
-    cams.forEach(function (c, i) {
-      chs += '<div class="ch-card" data-go="#/device/' + c.id + '" role="button" tabindex="0">' + camScene(c.scene)
-        + '<div class="ch-top"><span class="ch-tag">CH' + pad2(i + 1) + '</span><span class="ch-live"><i></i>' + (c.online === false ? '离线' : 'LIVE') + '</span></div>'
-        + '<div class="ch-bottom"><div class="ch-name">' + esc(c.name) + '</div><div class="ch-sub">' + esc(c.resolution) + ' · ' + esc(c.ip) + '</div></div></div>';
-    });
-    for (var i = cams.length; i < d.channels; i++) {
-      chs += '<div class="ch-card empty"><div class="ch-empty-in">' + ic('plus') + '<span>CH' + pad2(i + 1) + ' · 空通道</span><em>接入 ONVIF 摄像头后自动出现</em></div></div>';
-    }
-    return devNav(d)
-      + '<div class="nvr-hero ' + (d.online ? '' : 'off') + '"><div class="nvr-top"><div class="lh-tile">' + ic('server-2') + '</div><div><div class="nvr-name">' + esc(d.name) + '</div><div class="nvr-sub">' + esc(d.model) + ' · ' + esc(d.ip) + '</div></div></div>'
-      + '<div class="nvr-big"><span class="num">' + d.storageUsed + '</span><span class="unit">TB / ' + d.storageTotal + ' TB</span><em>已用 ' + pct + '%</em></div>'
-      + '<div class="nvr-bar"><i style="width:' + pct + '%"></i></div>'
-      + '<div class="nvr-legend"><span>' + ic('circle-check') + '本地存储 · 硬盘健康</span><span>可回看约 21 天</span></div></div>'
-      + '<div class="sec-head"><h2 class="sec-title">实时通道</h2><span class="sec-note">' + used + '/' + d.channels + ' 路在线 · 点击放大</span></div>'
-      + '<div class="ch-grid">' + chs + '</div>'
-      + '<div class="btn-wrap"><button class="btn soft" data-act="nvr-play">' + ic('history') + '查看录像回放</button></div>'
-      + infoCard([['所属房间', QJ.room(d.room).name], ['接入生态', brandRow(d)], ['设备型号', esc(d.model)], ['通道数', d.channels + ' 路 · ONVIF / RTSP'], ['存储硬盘', '2 × 2TB 监控级硬盘 · RAID1']]);
+    /* NVR 真实页面：委托给 nvr.js（QJ.nvr.view），只展示中枢返回的真实通道/录像段/事件/存储状态 */
+    if (QJ.nvr && QJ.nvr.view) return QJ.nvr.view(d);
+    return devNav(d) + '<div class="empty">' + ic('server-2') + '<b>NVR 视图未加载</b><span>请确认 assets/js/nvr.js 已随页面加载</span></div>';
   };
 
   /* ================================================================ 智能（场景 / 自动化） */
@@ -318,6 +300,7 @@
             var at = QJS.attach;
             var editing = at && at.eco === a.ecosystem && at.deviceId === d.device_id;
             var row = '<div class="cloud-dev-row"><div class="cloud-dev-main"><b>' + esc(d.name || d.device_id) + '</b><small>' + esc(d.model || d.kind || '') + (d.room_name ? ' · ' + esc(d.room_name) : '') + '</small></div><div class="cloud-dev-side"><span class="cloud-dev-tag ' + (d.connected ? 'ok' : '') + '">' + (d.connected ? '本地已接入' : (d.has_key ? '有密钥 · 待接入' : '仅云端')) + '</span>'
+              + (canAttach ? '<button class="cloud-dev-attach auto" data-act="attach-auto" data-eco="' + esc(a.ecosystem) + '" data-device="' + esc(d.device_id) + '"' + (QJS.attachAuto && QJS.attachAuto.busy ? ' disabled' : '') + '>' + ic('refresh', QJS.attachAuto && QJS.attachAuto.busy ? 'spin' : '') + (QJS.attachAuto && QJS.attachAuto.busy ? '正在查找…' : '自动发现并接入') + '</button>' : '')
               + (canAttach ? '<button class="cloud-dev-attach" data-act="attach-open" data-eco="' + esc(a.ecosystem) + '" data-device="' + esc(d.device_id) + '" data-name="' + esc(d.name || d.device_id) + '">' + (editing ? '重新填写' : '填写 IP 接入') + '</button>' : '')
               + '</div></div>';
             var form = '';

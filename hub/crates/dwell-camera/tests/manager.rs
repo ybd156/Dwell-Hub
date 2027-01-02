@@ -19,6 +19,9 @@ fn rtsp_offline(id: &str) -> CameraConfig {
         profile_token: None,
         gb: None,
         record: false,
+        record_mode: dwell_camera::RecordMode::Off,
+        retention_days: None,
+        max_storage_mb: None,
     }
 }
 

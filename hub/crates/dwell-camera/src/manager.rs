@@ -25,14 +25,19 @@ use crate::onvif::{self, OnvifClient, OnvifProfile};
 use crate::ps::annexb_keyframe;
 use crate::rtsp::{self, RtspBackchannel, RtspClient, VideoCodec};
 use crate::{
-    now_ms, CameraConfig, CameraError, CameraEvent, CameraEventKind, CameraInfo, CameraProfileView, DiscoveredCamera,
-    GbChannel, LiveMsg, LiveSubscription, Protocol, PtzCommand, PtzPreset, RecordingSegment, Result,
+    now_ms, CameraConfig, CameraError, CameraEvent, CameraEventKind, CameraEventRecord, CameraInfo, CameraProfileView,
+    CameraStorage, DiscoveredCamera, EventClip, EventFilter, GbChannel, LiveMsg, LiveSubscription, NvrOverview,
+    NvrStorage, Protocol, PtzCommand, PtzPreset, RecordMode, RecordingFilter, RecordingSegment, Result,
 };
 
 /// 录像分段时长：到点后在下一个关键帧处切段。
 const SEGMENT_MS: u64 = 60_000;
 /// 索引里最多保留的录像段数。
 const INDEX_CAP: usize = 2000;
+/// 事件索引里最多保留的事件数。
+const EVENT_CAP: usize = 1000;
+/// NVR 总览里返回的最近事件条数。
+const RECENT_EVENT_CAP: usize = 10;
 
 #[derive(Debug, Clone, Default)]
 struct Resolved {
@@ -59,6 +64,18 @@ struct LiveSession {
 struct RecTask {
     stop: Option<oneshot::Sender<()>>,
     task: JoinHandle<()>,
+    source: RecSource,
+}
+
+/// 录像任务的触发来源：决定事件结束后是否要停掉录像。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RecSource {
+    /// 手动开始（`POST /cameras/{id}/recording`）
+    Manual,
+    /// 录像计划（`record_mode = always`）
+    Plan,
+    /// 移动侦测事件联动（`record_mode = motion`）
+    Event,
 }
 
 struct CamRuntime {
@@ -149,6 +166,8 @@ struct Inner {
     ffmpeg: Mutex<Option<Option<String>>>,
     rec_dir: RwLock<Option<PathBuf>>,
     index: Mutex<Vec<RecordingSegment>>,
+    /// 事件索引（按 started_at 升序追加），持久化到 `<录像目录>/events.json`
+    event_index: Mutex<Vec<CameraEventRecord>>,
     events: broadcast::Sender<CameraEvent>,
 }
 
@@ -208,6 +227,7 @@ impl Drop for TalkSession {
     }
 }
 
+#[derive(Clone)]
 pub struct CameraManager {
     inner: Arc<Inner>,
 }
@@ -234,6 +254,7 @@ impl CameraManager {
                 ffmpeg: Mutex::new(None),
                 rec_dir: RwLock::new(None),
                 index: Mutex::new(Vec::new()),
+                event_index: Mutex::new(Vec::new()),
                 events,
             }),
         }
@@ -251,6 +272,15 @@ impl CameraManager {
         }
         list.sort_by(|a, b| b.started_at.cmp(&a.started_at));
         *self.inner.index.lock().await = list;
+        let mut events: Vec<CameraEventRecord> = Vec::new();
+        if let Ok(text) = tokio::fs::read_to_string(dir.join("events.json")).await {
+            match serde_json::from_str::<Vec<CameraEventRecord>>(&text) {
+                Ok(v) => events = v,
+                Err(e) => tracing::warn!(error = %e, "事件索引 events.json 无法解析，已忽略"),
+            }
+        }
+        events.sort_by(|a, b| a.started_at.cmp(&b.started_at));
+        *self.inner.event_index.lock().await = events;
         *self.inner.rec_dir.write().await = Some(dir);
     }
 
@@ -289,6 +319,7 @@ impl CameraManager {
             .take()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
+        cfg.normalize_plan();
         cfg.validate()?;
         if cfg.id.trim().is_empty() {
             return Err(CameraError::Invalid("摄像头 id 不能为空".into()));
@@ -308,11 +339,12 @@ impl CameraManager {
         info.apply_config_view(&cfg);
         *rt.info.lock().await = info;
         *rt.resolved.lock().await = res;
-        if cfg.record {
-            let _ = self.start_recorder(&rt, None).await;
+        if cfg.record_mode == RecordMode::Always {
+            let _ = start_recorder_src(&self.inner, &rt, None, RecSource::Plan).await;
         }
         self.ensure_event_monitor(&rt).await;
-        let info = rt.info.lock().await.clone();
+        let mut info = rt.info.lock().await.clone();
+        self.fill_storage(&mut info).await;
         Ok(info)
     }
 
@@ -342,7 +374,8 @@ impl CameraManager {
 
     pub async fn info(&self, id: &str) -> Option<CameraInfo> {
         let rt = self.inner.cameras.read().await.get(id).cloned()?;
-        let info = rt.info.lock().await.clone();
+        let mut info = rt.info.lock().await.clone();
+        self.fill_storage(&mut info).await;
         Some(info)
     }
 
@@ -353,6 +386,7 @@ impl CameraManager {
             out.push(rt.info.lock().await.clone());
         }
         out.sort_by(|a, b| a.id.cmp(&b.id));
+        self.fill_all_storage(&mut out).await;
         out
     }
 
@@ -364,14 +398,15 @@ impl CameraManager {
         info.apply_config_view(&rt.cfg);
         *rt.info.lock().await = info;
         *rt.resolved.lock().await = res;
-        if rt.cfg.record {
+        if rt.cfg.record_mode == RecordMode::Always {
             let running = rt.rec.lock().await.is_some();
             if !running {
-                let _ = self.start_recorder(&rt, None).await;
+                let _ = start_recorder_src(&self.inner, &rt, None, RecSource::Plan).await;
             }
         }
         self.ensure_event_monitor(&rt).await;
-        let info = rt.info.lock().await.clone();
+        let mut info = rt.info.lock().await.clone();
+        self.fill_storage(&mut info).await;
         Ok(info)
     }
 
@@ -384,12 +419,27 @@ impl CameraManager {
             info.apply_config_view(&rt.cfg);
             *rt.info.lock().await = info;
             *rt.resolved.lock().await = res;
-            if rt.cfg.record && rt.rec.lock().await.is_none() {
-                let _ = self.start_recorder(rt, None).await;
+            if rt.cfg.record_mode == RecordMode::Always && rt.rec.lock().await.is_none() {
+                let _ = start_recorder_src(&self.inner, rt, None, RecSource::Plan).await;
             }
             self.ensure_event_monitor(rt).await;
         }
         self.infos().await
+    }
+
+    /// 把录像索引里某台摄像头的存储用量写进视图。
+    async fn fill_storage(&self, info: &mut CameraInfo) {
+        let configured = self.inner.rec_dir.read().await.is_some();
+        let idx = self.inner.index.lock().await;
+        info.storage = storage_for(&idx, &info.id, configured);
+    }
+
+    async fn fill_all_storage(&self, infos: &mut [CameraInfo]) {
+        let configured = self.inner.rec_dir.read().await.is_some();
+        let idx = self.inner.index.lock().await;
+        for info in infos.iter_mut() {
+            info.storage = storage_for(&idx, &info.id, configured);
+        }
     }
 
     async fn refresh_credentials(&self) {
@@ -417,33 +467,7 @@ impl CameraManager {
     /// 抓一张图（JPEG/PNG 原始字节）。
     pub async fn snapshot(&self, id: &str) -> Result<Vec<u8>> {
         let rt = self.runtime(id).await?;
-        let mut res = rt.resolved.lock().await.clone();
-        // 探测时可能没连上设备，但用户在配置里手填了抓图地址：直接用它
-        if res.snapshot_uri.is_none() {
-            res.snapshot_uri = rt.cfg.snapshot_url.clone().filter(|s| !s.trim().is_empty());
-        }
-        if res.snapshot_uri.is_none() {
-            match rt.cfg.protocol {
-                Protocol::Gb28181 => return Err(CameraError::Unsupported("国标（GB28181）摄像头暂不支持抓图".into())),
-                Protocol::Rtsp => {
-                    return Err(CameraError::Unsupported(
-                        "该 RTSP 摄像头没有抓图地址：请在配置里填写「抓图地址」（http://…/snapshot.jpg）".into(),
-                    ))
-                }
-                Protocol::Onvif => {
-                    let (info, r) = probe_config(&self.inner, &rt.cfg).await;
-                    *rt.info.lock().await = info;
-                    *rt.resolved.lock().await = r.clone();
-                    res = r;
-                }
-            }
-        }
-        let uri = res
-            .snapshot_uri
-            .ok_or_else(|| CameraError::Unsupported("该摄像头没有提供抓图地址（ONVIF GetSnapshotUri 为空）".into()))?;
-        let user = rt.cfg.username.clone().unwrap_or_default();
-        let pass = rt.cfg.password.clone().unwrap_or_default();
-        onvif::fetch_snapshot(&self.inner.http, &uri, &user, &pass).await
+        capture_snapshot(&self.inner, &rt, true).await
     }
 
     /// 云台控制（仅 ONVIF）。方向类指令带 800ms 自动停止兜底。
@@ -656,40 +680,15 @@ impl CameraManager {
                     info.last_error.clone().unwrap_or_else(|| "该摄像头当前无法取流，无法录像".into()),
                 ));
             }
-            self.start_recorder(&rt, channel).await?;
+            start_recorder_src(&self.inner, &rt, channel, RecSource::Manual).await?;
         } else {
             rt.signal_stop_rec().await;
             let mut info = rt.info.lock().await;
             info.recording = false;
         }
-        let info = rt.info.lock().await.clone();
+        let mut info = rt.info.lock().await.clone();
+        self.fill_storage(&mut info).await;
         Ok(info)
-    }
-
-    async fn start_recorder(&self, rt: &Arc<CamRuntime>, channel: Option<String>) -> Result<()> {
-        if self.inner.rec_dir.read().await.is_none() {
-            return Err(CameraError::Unsupported("未配置录像目录，无法录像".into()));
-        }
-        let dir = self.inner.rec_dir.read().await.clone().unwrap_or_default();
-        let _ = tokio::fs::create_dir_all(dir.join(sanitize_name(&rt.cfg.id))).await;
-        let mut g = rt.rec.lock().await;
-        if let Some(mut s) = g.take() {
-            if let Some(stop) = s.stop.take() {
-                let _ = stop.send(());
-            }
-            s.task.abort();
-        }
-        let gen = rt.rec_gen.fetch_add(1, Ordering::SeqCst) + 1;
-        let (stop_tx, stop_rx) = oneshot::channel::<()>();
-        let inner = self.inner.clone();
-        let rt2 = rt.clone();
-        let task = tokio::spawn(async move {
-            rec_task(inner, rt2, channel, stop_rx, gen).await;
-        });
-        *g = Some(RecTask { stop: Some(stop_tx), task });
-        drop(g);
-        rt.info.lock().await.recording = true;
-        Ok(())
     }
 
     /// 某台摄像头的录像列表（最新在前）。
@@ -809,6 +808,191 @@ impl CameraManager {
             }
             Protocol::Rtsp => {}
         }
+    }
+
+    // ------------------------------------------------------------------ 事件中心 / NVR
+
+    /// 事件列表（最新在前），每条附带与事件时间区间重叠的录像片段。
+    pub async fn events(&self, filter: &EventFilter) -> Vec<CameraEventRecord> {
+        let idx = self.inner.index.lock().await;
+        let now = now_ms();
+        let mut list: Vec<CameraEventRecord> = self
+            .inner
+            .event_index
+            .lock()
+            .await
+            .iter()
+            .filter(|e| filter.camera_id.as_deref().map_or(true, |c| e.camera_id == c))
+            .filter(|e| filter.kind.map_or(true, |k| e.kind == k))
+            .filter(|e| filter.from.map_or(true, |f| e.ended_at.unwrap_or(now) >= f))
+            .filter(|e| filter.to.map_or(true, |t| e.started_at <= t))
+            .cloned()
+            .collect();
+        for e in list.iter_mut() {
+            e.clips = clips_for(&idx, &e.camera_id, e.started_at, e.ended_at.unwrap_or(now));
+        }
+        list.sort_by(|a, b| b.started_at.cmp(&a.started_at).then_with(|| b.id.cmp(&a.id)));
+        if let Some(n) = filter.limit {
+            list.truncate(n);
+        }
+        list
+    }
+
+    /// 读取事件快照图片字节。
+    pub async fn event_thumbnail(&self, event_id: &str) -> Result<Vec<u8>> {
+        if event_id.is_empty() || !event_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+            return Err(CameraError::Invalid("事件标识无效".into()));
+        }
+        let name = {
+            let idx = self.inner.event_index.lock().await;
+            let ev = idx
+                .iter()
+                .find(|e| e.id == event_id)
+                .ok_or_else(|| CameraError::NotFound(format!("事件 {event_id}")))?;
+            ev.thumbnail.clone().ok_or_else(|| CameraError::NotFound(format!("事件 {event_id} 的快照")))?
+        };
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.') {
+            return Err(CameraError::NotFound("事件快照".into()));
+        }
+        let dir = self
+            .inner
+            .rec_dir
+            .read()
+            .await
+            .clone()
+            .ok_or_else(|| CameraError::Unsupported("未配置录像目录".into()))?;
+        tokio::fs::read(dir.join("thumbnails").join(name))
+            .await
+            .map_err(|_| CameraError::NotFound("事件快照".into()))
+    }
+
+    /// NVR 统一时间轴：跨摄像头录像段按开始时间倒序排列，可按摄像头 / 通道 / 时间范围筛选。
+    pub async fn timeline(&self, filter: &RecordingFilter) -> Vec<RecordingSegment> {
+        let idx = self.inner.index.lock().await;
+        let mut v: Vec<RecordingSegment> = idx
+            .iter()
+            .filter(|s| filter.camera_id.as_deref().map_or(true, |c| s.camera_id == c))
+            .filter(|s| filter.channel.as_deref().map_or(true, |c| s.channel.as_deref() == Some(c)))
+            .filter(|s| filter.from.map_or(true, |f| s.ended_at >= f))
+            .filter(|s| filter.to.map_or(true, |t| s.started_at <= t))
+            .cloned()
+            .collect();
+        v.sort_by(|a, b| b.started_at.cmp(&a.started_at).then_with(|| a.camera_id.cmp(&b.camera_id)));
+        if let Some(n) = filter.limit {
+            v.truncate(n);
+        }
+        v
+    }
+
+    /// NVR 总览：摄像头（含计划 / 通道 / 存储用量）、汇总存储、最近事件。
+    pub async fn overview(&self) -> NvrOverview {
+        let cameras = self.infos().await;
+        let configured = self.inner.rec_dir.read().await.is_some();
+        let now = now_ms();
+        let idx = self.inner.index.lock().await;
+        let storage = nvr_storage(&idx, configured);
+        let mut recent: Vec<CameraEventRecord> = self.inner.event_index.lock().await.clone();
+        let event_count = recent.len();
+        for e in recent.iter_mut() {
+            e.clips = clips_for(&idx, &e.camera_id, e.started_at, e.ended_at.unwrap_or(now));
+        }
+        recent.sort_by(|a, b| b.started_at.cmp(&a.started_at).then_with(|| b.id.cmp(&a.id)));
+        recent.truncate(RECENT_EVENT_CAP);
+        NvrOverview {
+            online_count: cameras.iter().filter(|c| c.online).count(),
+            recording_count: cameras.iter().filter(|c| c.recording).count(),
+            cameras,
+            storage,
+            event_count,
+            recent_events: recent,
+            generated_at: now,
+        }
+    }
+
+    /// 按录像计划清理最旧录像（保留天数 / 单摄像头容量上限）。返回被清理的片段。
+    pub async fn enforce_retention(&self) -> Vec<RecordingSegment> {
+        self.enforce_retention_at(now_ms()).await
+    }
+
+    /// 以给定时间为基准执行清理（便于测试注入时间）。
+    pub async fn enforce_retention_at(&self, now: i64) -> Vec<RecordingSegment> {
+        let Some(dir) = self.inner.rec_dir.read().await.clone() else { return Vec::new() };
+        let plans: HashMap<String, (Option<u32>, Option<u64>)> = {
+            let cams = self.inner.cameras.read().await;
+            cams.values().map(|rt| (rt.cfg.id.clone(), (rt.cfg.retention_days, rt.cfg.max_storage_mb))).collect()
+        };
+        let mut idx = self.inner.index.lock().await;
+        let mut remove: Vec<RecordingSegment> = Vec::new();
+        // 1) 保留天数：结束时间早于 now - N 天
+        let mut keep: Vec<RecordingSegment> = Vec::with_capacity(idx.len());
+        for seg in idx.drain(..) {
+            let expired = match plans.get(&seg.camera_id) {
+                Some((Some(days), _)) => seg.ended_at < now - (*days as i64) * 86_400_000,
+                _ => false,
+            };
+            if expired {
+                remove.push(seg);
+            } else {
+                keep.push(seg);
+            }
+        }
+        // 2) 容量上限：按开始时间从旧到新删除，至少保留最新一段
+        let mut by_cam: HashMap<String, Vec<RecordingSegment>> = HashMap::new();
+        for seg in keep {
+            by_cam.entry(seg.camera_id.clone()).or_default().push(seg);
+        }
+        let mut next: Vec<RecordingSegment> = Vec::new();
+        for (cam, mut segs) in by_cam {
+            let cap = plans.get(&cam).and_then(|(_, mb)| *mb).map(|mb| mb.saturating_mul(1024 * 1024));
+            if let Some(cap) = cap {
+                segs.sort_by(|a, b| a.started_at.cmp(&b.started_at).then_with(|| a.id.cmp(&b.id)));
+                let mut total: u64 = segs.iter().map(|s| s.size_bytes).sum();
+                let mut drop_n = 0usize;
+                while total > cap && segs.len() - drop_n > 1 {
+                    total = total.saturating_sub(segs[drop_n].size_bytes);
+                    drop_n += 1;
+                }
+                for seg in segs.drain(..drop_n) {
+                    remove.push(seg);
+                }
+            }
+            next.extend(segs);
+        }
+        next.sort_by(|a, b| b.started_at.cmp(&a.started_at));
+        *idx = next;
+        if !remove.is_empty() {
+            save_index(&self.inner, &idx).await;
+        }
+        drop(idx);
+        for seg in &remove {
+            let path = dir.join(sanitize_name(&seg.camera_id)).join(format!("{}.mp4", seg.id));
+            let _ = tokio::fs::remove_file(&path).await;
+            tracing::info!(camera = %seg.camera_id, segment = %seg.id, bytes = seg.size_bytes, "已清理录像片段");
+        }
+        remove.sort_by(|a, b| a.started_at.cmp(&b.started_at));
+        remove
+    }
+
+    /// 启动后台定时维护任务（每 `interval` 清理一次过期/超额录像）。返回任务句柄，可 abort。
+    pub fn spawn_maintenance(self: &Arc<Self>, interval: Duration) -> JoinHandle<()> {
+        let mgr = self.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(interval);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tick.tick().await;
+                let removed = mgr.enforce_retention().await;
+                if !removed.is_empty() {
+                    tracing::info!(count = removed.len(), "定时清理录像完成");
+                }
+            }
+        })
+    }
+
+    /// 外部注入一条事件（测试 / 其它事件源）；移动侦测结束时自动结束对应事件。
+    pub async fn report_event(&self, camera_id: &str, kind: CameraEventKind, active: bool, channel: Option<String>) {
+        let Some(rt) = self.inner.cameras.read().await.get(camera_id).cloned() else { return };
+        self.on_camera_event(&rt, kind, active, channel).await;
     }
 }
 
@@ -1031,6 +1215,71 @@ fn restore_url_password(new_url: &str, old_url: Option<&str>) -> String {
         _ if new_url == crate::redact_url_password(old) => old.to_string(),
         _ => new_url.to_string(),
     }
+}
+
+/// 抓一张图（JPEG/PNG 原始字节）。`refresh_info` 为真时把重新探测到的信息写回摄像头视图。
+async fn capture_snapshot(inner: &Arc<Inner>, rt: &Arc<CamRuntime>, refresh_info: bool) -> Result<Vec<u8>> {
+    let mut res = rt.resolved.lock().await.clone();
+    // 探测时可能没连上设备，但用户在配置里手填了抓图地址：直接用它
+    if res.snapshot_uri.is_none() {
+        res.snapshot_uri = rt.cfg.snapshot_url.clone().filter(|s| !s.trim().is_empty());
+    }
+    if res.snapshot_uri.is_none() {
+        match rt.cfg.protocol {
+            Protocol::Gb28181 => return Err(CameraError::Unsupported("国标（GB28181）摄像头暂不支持抓图".into())),
+            Protocol::Rtsp => {
+                return Err(CameraError::Unsupported(
+                    "该 RTSP 摄像头没有抓图地址：请在配置里填写「抓图地址」（http://…/snapshot.jpg）".into(),
+                ))
+            }
+            Protocol::Onvif => {
+                let (info, r) = probe_config(inner, &rt.cfg).await;
+                if refresh_info {
+                    *rt.info.lock().await = info;
+                }
+                *rt.resolved.lock().await = r.clone();
+                res = r;
+            }
+        }
+    }
+    let uri = res
+        .snapshot_uri
+        .ok_or_else(|| CameraError::Unsupported("该摄像头没有提供抓图地址（ONVIF GetSnapshotUri 为空）".into()))?;
+    let user = rt.cfg.username.clone().unwrap_or_default();
+    let pass = rt.cfg.password.clone().unwrap_or_default();
+    onvif::fetch_snapshot(&inner.http, &uri, &user, &pass).await
+}
+
+/// 启动一路录像任务（先停掉该摄像头已有的录像任务）。`source` 决定事件结束后是否自动停止。
+async fn start_recorder_src(
+    inner: &Arc<Inner>,
+    rt: &Arc<CamRuntime>,
+    channel: Option<String>,
+    source: RecSource,
+) -> Result<()> {
+    if inner.rec_dir.read().await.is_none() {
+        return Err(CameraError::Unsupported("未配置录像目录，无法录像".into()));
+    }
+    let dir = inner.rec_dir.read().await.clone().unwrap_or_default();
+    let _ = tokio::fs::create_dir_all(dir.join(sanitize_name(&rt.cfg.id))).await;
+    let mut g = rt.rec.lock().await;
+    if let Some(mut s) = g.take() {
+        if let Some(stop) = s.stop.take() {
+            let _ = stop.send(());
+        }
+        s.task.abort();
+    }
+    let gen = rt.rec_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    let (stop_tx, stop_rx) = oneshot::channel::<()>();
+    let inner2 = inner.clone();
+    let rt2 = rt.clone();
+    let task = tokio::spawn(async move {
+        rec_task(inner2, rt2, channel, stop_rx, gen).await;
+    });
+    *g = Some(RecTask { stop: Some(stop_tx), task, source });
+    drop(g);
+    rt.info.lock().await.recording = true;
+    Ok(())
 }
 
 async fn probe_config(inner: &Arc<Inner>, cfg: &CameraConfig) -> (CameraInfo, Resolved) {
@@ -1759,17 +2008,178 @@ async fn rec_transcode(
 
 // ====================================================================== 事件监控任务
 
-fn emit_event(inner: &Arc<Inner>, rt: &CamRuntime, kind: CameraEventKind, active: bool, channel: Option<String>) {
-    let ev = CameraEvent {
-        camera_id: rt.cfg.id.clone(),
-        camera_name: rt.cfg.name.clone(),
-        room_name: rt.cfg.room_name.clone(),
-        kind,
-        active,
-        channel,
-        ts: now_ms(),
-    };
-    let _ = inner.events.send(ev);
+/// 事件分发（同步入口）：广播给订阅者，并在后台完成事件入库 / 抓图 / 联动录像。
+fn emit_event(inner: &Arc<Inner>, rt: &Arc<CamRuntime>, kind: CameraEventKind, active: bool, channel: Option<String>) {
+    let mgr = CameraManager { inner: inner.clone() };
+    let rt = rt.clone();
+    tokio::spawn(async move {
+        mgr.on_camera_event(&rt, kind, active, channel).await;
+    });
+}
+
+fn thumb_name(event_id: &str) -> String {
+    format!("{event_id}.jpg")
+}
+
+fn random_suffix() -> String {
+    uuid::Uuid::new_v4().simple().to_string()[..6].to_string()
+}
+
+async fn save_events(inner: &Arc<Inner>, bytes: &[u8]) {
+    let Some(dir) = inner.rec_dir.read().await.clone() else { return };
+    let tmp = dir.join("events.json.tmp");
+    if tokio::fs::write(&tmp, bytes).await.is_ok() {
+        let _ = tokio::fs::rename(&tmp, dir.join("events.json")).await;
+    }
+}
+
+fn storage_for(idx: &[RecordingSegment], camera_id: &str, configured: bool) -> CameraStorage {
+    let mut out = CameraStorage { configured, ..Default::default() };
+    for s in idx.iter().filter(|s| s.camera_id == camera_id) {
+        out.used_bytes = out.used_bytes.saturating_add(s.size_bytes);
+        out.segment_count += 1;
+        out.oldest_ms = Some(out.oldest_ms.map_or(s.started_at, |v| v.min(s.started_at)));
+        out.newest_ms = Some(out.newest_ms.map_or(s.ended_at, |v| v.max(s.ended_at)));
+    }
+    out
+}
+
+fn nvr_storage(idx: &[RecordingSegment], configured: bool) -> NvrStorage {
+    let mut out = NvrStorage { configured, ..Default::default() };
+    for s in idx {
+        out.used_bytes = out.used_bytes.saturating_add(s.size_bytes);
+        out.segment_count += 1;
+        out.oldest_ms = Some(out.oldest_ms.map_or(s.started_at, |v| v.min(s.started_at)));
+        out.newest_ms = Some(out.newest_ms.map_or(s.ended_at, |v| v.max(s.ended_at)));
+    }
+    out
+}
+
+/// 与事件时间区间 `[start, end]` 重叠的录像片段（按开始时间升序）。
+fn clips_for(idx: &[RecordingSegment], camera_id: &str, start: i64, end: i64) -> Vec<EventClip> {
+    let end = end.max(start);
+    let mut v: Vec<EventClip> = idx
+        .iter()
+        .filter(|s| s.camera_id == camera_id && s.ended_at >= start && s.started_at <= end)
+        .map(|s| EventClip {
+            segment_id: s.id.clone(),
+            camera_id: s.camera_id.clone(),
+            started_at: s.started_at,
+            ended_at: s.ended_at,
+        })
+        .collect();
+    v.sort_by(|a, b| a.started_at.cmp(&b.started_at));
+    v
+}
+
+impl CameraManager {
+    /// 处理一条摄像头事件：广播 → 事件索引（合并重复触发）→ 抓拍快照 → 按录像计划联动录像。
+    async fn on_camera_event(&self, rt: &Arc<CamRuntime>, kind: CameraEventKind, active: bool, channel: Option<String>) {
+        let ts = now_ms();
+        let ev = CameraEvent {
+            camera_id: rt.cfg.id.clone(),
+            camera_name: rt.cfg.name.clone(),
+            room_name: rt.cfg.room_name.clone(),
+            kind,
+            active,
+            channel: channel.clone(),
+            ts,
+        };
+        let _ = self.inner.events.send(ev.clone());
+        let rec_dir = self.inner.rec_dir.read().await.clone();
+        let mode = rt.cfg.record_mode;
+        let running = rt.rec.lock().await.as_ref().map(|t| t.source);
+        if active {
+            // 1) 事件索引：同摄像头同类型且仍在进行的事件合并为一条，否则新建
+            let mut idx = self.inner.event_index.lock().await;
+            let existing = idx.iter_mut().rev().find(|e| e.camera_id == ev.camera_id && e.kind == kind && e.active);
+            let (id, is_new) = match existing {
+                Some(e) => {
+                    e.last_at = ts;
+                    if e.thumbnail.is_none() && rec_dir.is_some() {
+                        e.thumbnail = Some(thumb_name(&e.id));
+                    }
+                    (e.id.clone(), false)
+                }
+                None => {
+                    let id = format!("evt-{}-{}", ts, random_suffix());
+                    idx.push(CameraEventRecord {
+                        id: id.clone(),
+                        camera_id: ev.camera_id.clone(),
+                        camera_name: ev.camera_name.clone(),
+                        room_name: ev.room_name.clone(),
+                        kind,
+                        channel: channel.clone(),
+                        started_at: ts,
+                        ended_at: None,
+                        last_at: ts,
+                        thumbnail: if rec_dir.is_some() { Some(thumb_name(&id)) } else { None },
+                        clips: Vec::new(),
+                        active: true,
+                    });
+                    if idx.len() > EVENT_CAP {
+                        let drop_n = idx.len() - EVENT_CAP;
+                        idx.drain(..drop_n);
+                    }
+                    (id, true)
+                }
+            };
+            let snapshot = if is_new { serde_json::to_vec(&*idx).ok() } else { None };
+            drop(idx);
+            if let Some(bytes) = snapshot {
+                save_events(&self.inner, &bytes).await;
+            }
+            // 2) 事件快照（新建事件时抓一张图存到 thumbnails/）
+            if is_new {
+                if let Some(dir) = rec_dir {
+                    let inner = self.inner.clone();
+                    let rt2 = rt.clone();
+                    let file = thumb_name(&id);
+                    tokio::spawn(async move {
+                        match capture_snapshot(&inner, &rt2, false).await {
+                            Ok(img) => {
+                                let tdir = dir.join("thumbnails");
+                                if tokio::fs::create_dir_all(&tdir).await.is_ok() {
+                                    if let Err(e) = tokio::fs::write(tdir.join(&file), &img).await {
+                                        tracing::warn!(error = %e, "写入事件快照失败");
+                                    }
+                                }
+                            }
+                            Err(e) => tracing::debug!(error = %e, "事件快照抓图失败"),
+                        }
+                    });
+                }
+            }
+            // 3) 事件联动录像：仅 record_mode = motion，且当前没有录像任务在跑
+            if mode == RecordMode::Motion && running.is_none() {
+                if let Err(e) = start_recorder_src(&self.inner, rt, channel.clone(), RecSource::Event).await {
+                    tracing::debug!(error = %e, "事件联动录像未启动");
+                }
+            }
+        } else {
+            // 结束：关闭进行中的事件；若当前录像是事件触发的，则停止并写完当前分段
+            let mut idx = self.inner.event_index.lock().await;
+            let mut changed = false;
+            for e in idx.iter_mut().rev() {
+                if e.camera_id == ev.camera_id && e.kind == kind && e.active {
+                    e.active = false;
+                    e.ended_at = Some(ts);
+                    e.last_at = ts;
+                    changed = true;
+                    break;
+                }
+            }
+            let snapshot = if changed { serde_json::to_vec(&*idx).ok() } else { None };
+            drop(idx);
+            if let Some(bytes) = snapshot {
+                save_events(&self.inner, &bytes).await;
+            }
+            if running == Some(RecSource::Event) {
+                rt.signal_stop_rec().await;
+                rt.info.lock().await.recording = false;
+            }
+        }
+    }
 }
 
 /// ONVIF PullPoint 订阅：移动侦测状态只在“变化”时发事件。
@@ -1910,6 +2320,9 @@ mod view_tests {
                 local_rtp_port: None,
             }),
             record: false,
+            record_mode: RecordMode::Always,
+            retention_days: None,
+            max_storage_mb: None,
         };
         let mut new = old.clone();
         new.username = Some("".into());
@@ -1954,10 +2367,16 @@ mod view_tests {
             profile_token: Some("main".into()),
             gb: None,
             record: true,
+            record_mode: RecordMode::Always,
+            retention_days: Some(7),
+            max_storage_mb: Some(512),
         };
         let mut info = CameraInfo::default();
         info.apply_config_view(&cfg);
         assert_eq!(info.record, true);
+        assert_eq!(info.record_mode, RecordMode::Always);
+        assert_eq!(info.retention_days, Some(7));
+        assert_eq!(info.max_storage_mb, Some(512));
         assert_eq!(info.onvif_path.as_deref(), Some("/onvif/device_service"));
         assert_eq!(info.rtsp_url.as_deref(), Some("rtsp://admin:***@192.0.2.10:554/stream"));
         assert_eq!(info.snapshot_url.as_deref(), Some("http://192.0.2.10/snap.jpg"));
@@ -1965,5 +2384,306 @@ mod view_tests {
         let json = serde_json::to_string(&info).unwrap();
         assert!(!json.contains("secret"), "对外视图不应包含密码: {json}");
         assert!(json.contains("profiles"));
+    }
+
+    // ------------------------------------------------------------------ 录像计划 / 存储 / 事件 / NVR
+
+    fn base_cfg(id: &str) -> CameraConfig {
+        CameraConfig {
+            id: id.into(),
+            name: format!("摄像头{id}"),
+            room_name: Some("客厅".into()),
+            protocol: Protocol::Rtsp,
+            host: None,
+            port: None,
+            username: None,
+            password: None,
+            onvif_path: None,
+            rtsp_url: Some(format!("rtsp://192.0.2.10/{id}")),
+            snapshot_url: None,
+            profile_token: None,
+            gb: None,
+            record: false,
+            record_mode: RecordMode::Off,
+            retention_days: None,
+            max_storage_mb: None,
+        }
+    }
+
+    fn seg(id: &str, cam: &str, start: i64, end: i64, size: u64) -> RecordingSegment {
+        RecordingSegment {
+            id: id.into(),
+            camera_id: cam.into(),
+            camera_name: format!("摄像头{cam}"),
+            channel: Some("main".into()),
+            started_at: start,
+            ended_at: end,
+            duration_ms: (end - start).max(0) as u64,
+            size_bytes: size,
+            codec: Some("H.264".into()),
+            width: 1280,
+            height: 720,
+        }
+    }
+
+    fn tmp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("dwell-nvr-{tag}-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn record_plan_normalizes_legacy_record_flag_and_validates() {
+        let mut c = base_cfg("c1");
+        c.record = true; // 旧配置：只有 record=true
+        c.normalize_plan();
+        assert_eq!(c.record_mode, RecordMode::Always);
+        assert!(c.record);
+        assert!(c.validate().is_ok());
+
+        let mut c = base_cfg("c2");
+        c.record_mode = RecordMode::Motion;
+        c.normalize_plan();
+        assert_eq!(c.record_mode, RecordMode::Motion);
+        assert!(c.record, "motion 模式也应回显 record=true");
+        assert!(c.validate().is_ok());
+
+        let mut c = base_cfg("c3");
+        c.record = true;
+        c.record_mode = RecordMode::Off;
+        c.normalize_plan();
+        assert_eq!(c.record_mode, RecordMode::Always);
+
+        let mut c = base_cfg("c4");
+        c.record = false;
+        c.record_mode = RecordMode::Off;
+        c.normalize_plan();
+        assert_eq!(c.record_mode, RecordMode::Off);
+        assert!(!c.record);
+
+        let mut c = base_cfg("c5");
+        c.retention_days = Some(0);
+        assert!(matches!(c.validate(), Err(CameraError::Invalid(_))));
+        c.retention_days = Some(3651);
+        assert!(matches!(c.validate(), Err(CameraError::Invalid(_))));
+        c.retention_days = Some(30);
+        c.max_storage_mb = Some(0);
+        assert!(matches!(c.validate(), Err(CameraError::Invalid(_))));
+        c.max_storage_mb = Some(1024);
+        assert!(c.validate().is_ok());
+
+        // 反序列化旧 JSON（没有新字段）默认 off，normalize 后沿用 record
+        let mut legacy: CameraConfig =
+            serde_json::from_str(r#"{"id":"c6","name":"旧","protocol":"rtsp","rtsp_url":"rtsp://h/s","record":true}"#)
+                .unwrap();
+        assert_eq!(legacy.record_mode, RecordMode::Off);
+        assert_eq!(legacy.retention_days, None);
+        legacy.normalize_plan();
+        assert_eq!(legacy.record_mode, RecordMode::Always);
+        assert_eq!(serde_json::to_value(legacy.record_mode).unwrap(), serde_json::json!("always"));
+    }
+
+    #[test]
+    fn storage_and_event_clip_helpers() {
+        let idx = vec![
+            seg("s1", "a", 1_000, 61_000, 100),
+            seg("s2", "a", 61_000, 121_000, 200),
+            seg("s3", "b", 30_000, 90_000, 50),
+        ];
+        let a = storage_for(&idx, "a", true);
+        assert_eq!(a.used_bytes, 300);
+        assert_eq!(a.segment_count, 2);
+        assert_eq!(a.oldest_ms, Some(1_000));
+        assert_eq!(a.newest_ms, Some(121_000));
+        assert!(a.configured);
+        let none = storage_for(&idx, "zz", false);
+        assert_eq!(none.segment_count, 0);
+        assert_eq!(none.oldest_ms, None);
+        assert!(!none.configured);
+
+        let all = nvr_storage(&idx, true);
+        assert_eq!(all.used_bytes, 350);
+        assert_eq!(all.segment_count, 3);
+        assert_eq!(all.oldest_ms, Some(1_000));
+        assert_eq!(all.newest_ms, Some(121_000));
+
+        // 事件 [40_000, 70_000] 与 a 的两段、b 的一段都重叠；[130_000, 140_000] 不与任何段重叠
+        let clips = clips_for(&idx, "a", 40_000, 70_000);
+        assert_eq!(clips.iter().map(|c| c.segment_id.as_str()).collect::<Vec<_>>(), vec!["s1", "s2"]);
+        assert!(clips_for(&idx, "b", 130_000, 140_000).is_empty());
+        assert_eq!(clips_for(&idx, "b", 30_000, 30_000).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn retention_removes_expired_and_oldest_over_quota() {
+        let dir = tmp_dir("retention");
+        let now = 1_800_000_000_000i64;
+        let day = 86_400_000i64;
+        let mb = 1024 * 1024u64;
+        // cam a：按天保留 1 天；cam b：容量上限 1MB；cam c：无限制
+        let idx = vec![
+            seg("a-old", "a", now - 3 * day, now - 3 * day + 60_000, 1000),
+            seg("a-new", "a", now - 3_600_000, now - 3_540_000, 1000),
+            seg("b-1", "b", now - 300_000, now - 240_000, 700 * mb),
+            seg("b-2", "b", now - 180_000, now - 120_000, 700 * mb),
+            seg("c-1", "c", now - 10 * day, now - 10 * day + 60_000, 10),
+        ];
+        for s in &idx {
+            let cam_dir = dir.join(sanitize_name(&s.camera_id));
+            std::fs::create_dir_all(&cam_dir).unwrap();
+            std::fs::write(cam_dir.join(format!("{}.mp4", s.id)), b"mp4").unwrap();
+        }
+        std::fs::write(dir.join("index.json"), serde_json::to_string(&idx).unwrap()).unwrap();
+
+        let mgr = CameraManager::new();
+        mgr.set_recordings_dir(dir.clone()).await;
+        {
+            let mut cams = mgr.inner.cameras.write().await;
+            let mut a = base_cfg("a");
+            a.retention_days = Some(1);
+            let mut b = base_cfg("b");
+            b.max_storage_mb = Some(1);
+            cams.insert("a".into(), Arc::new(CamRuntime::new(a)));
+            cams.insert("b".into(), Arc::new(CamRuntime::new(b)));
+            cams.insert("c".into(), Arc::new(CamRuntime::new(base_cfg("c"))));
+        }
+
+        let removed = mgr.enforce_retention_at(now).await;
+        let mut removed_ids: Vec<&str> = removed.iter().map(|s| s.id.as_str()).collect();
+        removed_ids.sort();
+        assert_eq!(removed_ids, vec!["a-old", "b-1"], "应清理过期段与超额的最旧段，保留最新一段");
+
+        let left: Vec<String> = mgr.timeline(&RecordingFilter::default()).await.into_iter().map(|s| s.id).collect();
+        let mut left_sorted = left.clone();
+        left_sorted.sort();
+        assert_eq!(left_sorted, vec!["a-new", "b-2", "c-1"]);
+        // 时间轴按开始时间倒序
+        assert_eq!(left[0], "b-2");
+        assert_eq!(left[1], "a-new");
+
+        // 文件与索引同步落盘
+        assert!(!dir.join("a").join("a-old.mp4").exists());
+        assert!(!dir.join("b").join("b-1.mp4").exists());
+        assert!(dir.join("b").join("b-2.mp4").exists());
+        let persisted: Vec<RecordingSegment> =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("index.json")).unwrap()).unwrap();
+        assert_eq!(persisted.len(), 3);
+
+        // 再次清理不应再删除任何段
+        assert!(mgr.enforce_retention_at(now).await.is_empty());
+        // CameraInfo 暴露存储用量与计划
+        let info = mgr.info("b").await.unwrap();
+        assert_eq!(info.storage.segment_count, 1);
+        assert_eq!(info.storage.used_bytes, 700 * mb);
+        assert_eq!(info.max_storage_mb, Some(1));
+        assert!(info.storage.configured);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn events_are_merged_persisted_and_queryable() {
+        let dir = tmp_dir("events");
+        let mgr = CameraManager::new();
+        mgr.set_recordings_dir(dir.clone()).await;
+        {
+            let mut cams = mgr.inner.cameras.write().await;
+            cams.insert("a".into(), Arc::new(CamRuntime::new(base_cfg("a"))));
+            cams.insert("b".into(), Arc::new(CamRuntime::new(base_cfg("b"))));
+        }
+        // 放入几段录像，用于事件片段标记
+        {
+            let mut idx = mgr.inner.index.lock().await;
+            let now = now_ms();
+            idx.push(seg("s-now", "a", now - 10_000, now + 50_000, 100));
+            idx.push(seg("s-old", "a", now - 3_600_000, now - 3_540_000, 100));
+        }
+
+        mgr.report_event("a", CameraEventKind::Motion, true, None).await;
+        mgr.report_event("a", CameraEventKind::Motion, true, None).await; // 重复触发合并
+        let list = mgr.events(&EventFilter { camera_id: Some("a".into()), ..Default::default() }).await;
+        assert_eq!(list.len(), 1, "进行中的同类型事件应合并");
+        let ev = list[0].clone();
+        assert!(ev.active);
+        assert!(ev.ended_at.is_none());
+        assert!(ev.id.starts_with("evt-"));
+        assert!(ev.thumbnail.is_some());
+        assert!(ev.clips.iter().any(|c| c.segment_id == "s-now"), "事件应标记重叠的录像段: {:?}", ev.clips);
+        assert!(!ev.clips.iter().any(|c| c.segment_id == "s-old"));
+        // 事件索引已落盘
+        let raw = std::fs::read_to_string(dir.join("events.json")).unwrap();
+        assert!(raw.contains(&ev.id));
+
+        // 快照文件就绪后可按事件 id 读取
+        let tdir = dir.join("thumbnails");
+        std::fs::create_dir_all(&tdir).unwrap();
+        std::fs::write(tdir.join(format!("{}.jpg", ev.id)), b"jpeg-bytes").unwrap();
+        assert_eq!(mgr.event_thumbnail(&ev.id).await.unwrap(), b"jpeg-bytes");
+        assert!(matches!(mgr.event_thumbnail("evt-missing").await, Err(CameraError::NotFound(_))));
+        assert!(matches!(mgr.event_thumbnail("../x").await, Err(CameraError::Invalid(_))));
+
+        // 结束事件
+        mgr.report_event("a", CameraEventKind::Motion, false, None).await;
+        let list = mgr.events(&EventFilter::default()).await;
+        assert_eq!(list.len(), 1);
+        assert!(!list[0].active);
+        assert!(list[0].ended_at.is_some());
+        assert_eq!(list[0].id, ev.id);
+
+        // 另一台摄像头的新事件 + 筛选
+        mgr.report_event("b", CameraEventKind::Motion, true, Some("ch2".into())).await;
+        assert_eq!(mgr.events(&EventFilter::default()).await.len(), 2);
+        assert_eq!(mgr.events(&EventFilter { camera_id: Some("b".into()), ..Default::default() }).await.len(), 1);
+        assert_eq!(mgr.events(&EventFilter { limit: Some(1), ..Default::default() }).await.len(), 1);
+        let future = now_ms() + 60_000;
+        assert!(mgr.events(&EventFilter { from: Some(future), ..Default::default() }).await.is_empty());
+        let past = now_ms() - 60_000;
+        assert!(mgr.events(&EventFilter { to: Some(past), ..Default::default() }).await.is_empty());
+
+        // NVR 总览
+        let ov = mgr.overview().await;
+        assert_eq!(ov.cameras.len(), 2);
+        assert_eq!(ov.event_count, 2);
+        assert_eq!(ov.recent_events.len(), 2);
+        assert_eq!(ov.storage.segment_count, 2);
+        assert_eq!(ov.storage.used_bytes, 200);
+        assert_eq!(ov.online_count, 0);
+        assert_eq!(ov.recording_count, 0);
+        assert!(ov.generated_at > 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn timeline_filters_by_camera_channel_and_time() {
+        let dir = tmp_dir("timeline");
+        let now = 1_800_000_000_000i64;
+        let mut s1 = seg("t1", "a", now - 300_000, now - 240_000, 10);
+        let mut s2 = seg("t2", "b", now - 200_000, now - 140_000, 10);
+        let mut s3 = seg("t3", "a", now - 100_000, now - 40_000, 10);
+        s1.channel = Some("main".into());
+        s2.channel = Some("sub".into());
+        s3.channel = Some("sub".into());
+        let idx = vec![s1, s2, s3];
+        std::fs::write(dir.join("index.json"), serde_json::to_string(&idx).unwrap()).unwrap();
+        let mgr = CameraManager::new();
+        mgr.set_recordings_dir(dir.clone()).await;
+        {
+            let mut cams = mgr.inner.cameras.write().await;
+            cams.insert("a".into(), Arc::new(CamRuntime::new(base_cfg("a"))));
+            cams.insert("b".into(), Arc::new(CamRuntime::new(base_cfg("b"))));
+        }
+        let all = mgr.timeline(&RecordingFilter::default()).await;
+        assert_eq!(all.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), vec!["t3", "t2", "t1"]);
+        let by_cam = mgr.timeline(&RecordingFilter { camera_id: Some("a".into()), ..Default::default() }).await;
+        assert_eq!(by_cam.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), vec!["t3", "t1"]);
+        let by_ch = mgr.timeline(&RecordingFilter { channel: Some("sub".into()), ..Default::default() }).await;
+        assert_eq!(by_ch.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), vec!["t3", "t2"]);
+        // 日期范围 [now-250s, now-150s] 只命中 t2 与（部分重叠的）t1
+        let ranged = mgr
+            .timeline(&RecordingFilter { from: Some(now - 250_000), to: Some(now - 150_000), ..Default::default() })
+            .await;
+        assert_eq!(ranged.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), vec!["t2", "t1"]);
+        let limited = mgr.timeline(&RecordingFilter { limit: Some(2), ..Default::default() }).await;
+        assert_eq!(limited.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
