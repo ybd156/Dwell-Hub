@@ -8,11 +8,13 @@
 
 pub mod adapter;
 pub mod app;
+pub mod homes;
 pub mod model;
 pub mod registry;
 
 pub use adapter::*;
 pub use app::*;
+pub use homes::*;
 pub use model::*;
 pub use registry::*;
 

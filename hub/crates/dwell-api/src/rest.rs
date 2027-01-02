@@ -564,6 +564,124 @@ pub(crate) async fn clear_messages(State(state): State<AppState>) -> Response {
     app_result(state.backend.clear_messages().await)
 }
 
+// ------------------------------------------------------------------
+// 多家庭
+// ------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct HomeNameBody {
+    #[serde(default)]
+    pub name: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct DeviceHomeBody {
+    #[serde(default)]
+    pub home_id: String,
+}
+
+fn validate_home_name(name: &str) -> Result<String, Response> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 40 {
+        return Err(ErrorBody::new("invalid", "家庭名称需为 1–40 个字符")
+            .respond(StatusCode::UNPROCESSABLE_ENTITY));
+    }
+    if name.chars().any(|c| c.is_control()) {
+        return Err(ErrorBody::new("invalid", "家庭名称不能包含控制字符")
+            .respond(StatusCode::UNPROCESSABLE_ENTITY));
+    }
+    Ok(name.to_string())
+}
+
+/// `GET /api/v1/homes`：家庭列表与当前家庭。
+pub(crate) async fn get_homes(State(state): State<AppState>) -> Response {
+    match state.backend.homes().await {
+        Ok(h) => Json(h).into_response(),
+        Err(e) => app_error(e),
+    }
+}
+
+/// `POST /api/v1/homes`：创建家庭。
+pub(crate) async fn post_home(
+    State(state): State<AppState>,
+    payload: Result<Json<HomeNameBody>, JsonRejection>,
+) -> Response {
+    let Json(body) = match payload {
+        Ok(json) => json,
+        Err(rejection) => return json_rejection(rejection),
+    };
+    let name = match validate_home_name(&body.name) {
+        Ok(n) => n,
+        Err(resp) => return resp,
+    };
+    match state.backend.create_home(name).await {
+        Ok(h) => Json(h).into_response(),
+        Err(e) => app_error(e),
+    }
+}
+
+/// `PUT /api/v1/homes/{id}`：家庭改名。
+pub(crate) async fn put_home(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    payload: Result<Json<HomeNameBody>, JsonRejection>,
+) -> Response {
+    let Json(body) = match payload {
+        Ok(json) => json,
+        Err(rejection) => return json_rejection(rejection),
+    };
+    let name = match validate_home_name(&body.name) {
+        Ok(n) => n,
+        Err(resp) => return resp,
+    };
+    match state.backend.rename_home(&id, name).await {
+        Ok(h) => Json(h).into_response(),
+        Err(e) => app_error(e),
+    }
+}
+
+/// `DELETE /api/v1/homes/{id}`：删除家庭（禁止删除最后一个）。
+pub(crate) async fn delete_home(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Response {
+    match state.backend.delete_home(&id).await {
+        Ok(h) => Json(h).into_response(),
+        Err(e) => app_error(e),
+    }
+}
+
+/// `POST /api/v1/homes/{id}/select`：切换当前家庭。
+pub(crate) async fn select_home(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Response {
+    match state.backend.select_home(&id).await {
+        Ok(h) => Json(h).into_response(),
+        Err(e) => app_error(e),
+    }
+}
+
+/// `PUT /api/v1/devices/{id}/home`：把设备移动到某家庭。
+pub(crate) async fn put_device_home(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    payload: Result<Json<DeviceHomeBody>, JsonRejection>,
+) -> Response {
+    let Json(body) = match payload {
+        Ok(json) => json,
+        Err(rejection) => return json_rejection(rejection),
+    };
+    let home_id = body.home_id.trim().to_string();
+    if home_id.is_empty() {
+        return ErrorBody::new("invalid", "缺少 home_id").respond(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    match state.backend.set_device_home(&id, &home_id).await {
+        Ok(device) => Json(device).into_response(),
+        Err(e) => app_error(e),
+    }
+}
+
 /// `/api/*` 下未匹配的路径：JSON 404（不落到静态资源的 index.html）。
 pub(crate) async fn api_not_found(method: Method, uri: Uri) -> Response {
     ErrorBody::new(

@@ -38,6 +38,8 @@
     lastError: '',
     seq: 0,
     homeName: '',
+    homeId: '',
+    homes: { loaded: false, currentId: '', homes: [] },
     props: {},                     // 设备 id -> 后端原始 properties（权威）
     raw: {},                       // 设备 id -> 归一化视图（用于差异计算）
     roomOf: {},                    // 设备 id -> 由后端 room_id/room_name 归出的实时房间 key
@@ -350,6 +352,7 @@
 
   function applySnapshot(snap) {
     if (!snap || !snap.devices) return;
+    if (snap.home && snap.home.id) live.homeId = snap.home.id;
     live.homeName = (snap.home && snap.home.name) || live.homeName || '';
     if (snap.seq != null) live.seq = Math.max(live.seq, snap.seq);
     live.displayPrefs = snap.display_prefs || {};
@@ -1135,6 +1138,11 @@
       case 'resync': refreshSnapshot(); scheduleAppRefresh(); break;
       case 'state_changed': onPatch(msg); scheduleAppRefresh(); break;
       case 'app_changed': scheduleAppRefresh(); break;
+      case 'homes_changed':
+        if (live.refreshHomes) live.refreshHomes();
+        refreshSnapshot();
+        scheduleAppRefresh();
+        break;
       case 'online_changed': {
         var id = msg.device_id || (msg.patch && msg.patch.device_id);
         var on = msg.online != null ? msg.online : (msg.patch && msg.patch.online);
@@ -1198,7 +1206,9 @@
     ws.onopen = function () {
       if (live.ws !== ws) return;
       live.wsState = 'open'; reconnectAttempts = 0; notify();
-      // 断线期间可能错过事件：重连后补拉一次应用状态
+      // 断线期间可能错过事件：重连后补拉一次家庭与应用状态
+      if (live.refreshHomes) live.refreshHomes();
+      refreshSnapshot();
       refreshApp();
     };
     ws.onmessage = function (e) {
@@ -1235,9 +1245,11 @@
       return fetchJSON('/api/v1/snapshot', {}, 5000).then(function (r) {
         if (!r.ok || !r.body) throw new Error('snapshot ' + r.status);
         applySnapshot(r.body);
-        return fetchJSON('/api/v1/adapters', {}, 4000).then(function (a) {
+        return (live.refreshHomes ? live.refreshHomes() : Promise.resolve(null)).then(function () {
+          return fetchJSON('/api/v1/adapters', {}, 4000).then(function (a) {
           if (a.ok && Array.isArray(a.body)) applyAdapters(a.body);
         }).catch(function () { /* 只读成员无权读适配器时忽略 */ });
+        });
       }).then(function () {
         if (live.auth && live.auth.can_admin === false) return;
         return fetchJSON('/api/v1/accounts', {}, 4000).then(function (a) {
@@ -1332,6 +1344,50 @@
       return r.ok ? { ok: true } : { ok: false, message: apiMessage(r) };
     }).catch(apiFail);
   };
+  /* ---------------- 多家庭 ---------------- */
+  function applyHomesState(body) {
+    if (!body || !Array.isArray(body.homes) || !body.homes.length) return null;
+    live.homes = { loaded: true, currentId: body.current_home_id, homes: body.homes };
+    live.homeId = body.current_home_id;
+    var cur = body.homes.filter(function (h) { return h.id === body.current_home_id; })[0];
+    if (cur) live.homeName = cur.name;
+    return body;
+  }
+  live.refreshHomes = function () {
+    if (live.mode !== 'live') return Promise.resolve(null);
+    return fetchJSON('/api/v1/homes', {}, 5000).then(function (r) {
+      if (!r.ok || !r.body) return null;
+      var body = applyHomesState(r.body);
+      if (body) notify();
+      return body;
+    }).catch(function () { return null; });
+  };
+  live.refreshAccounts = function () {
+    if (live.mode !== 'live') return Promise.resolve();
+    if (live.auth && live.auth.can_admin === false) return Promise.resolve();
+    return fetchJSON('/api/v1/accounts', {}, 4000).then(function (a) {
+      if (a.ok && Array.isArray(a.body)) { live.accounts = a.body; live.accountsLoaded = true; applyChannelNames(); }
+    }).catch(function () { /* 只读成员无权读账号时忽略 */ });
+  };
+  live.homesApi = function (method, path, body) {
+    if (live.mode !== 'live') return Promise.resolve({ ok: false, message: '未连接家庭中枢' });
+    return sendJSON(method, '/api/v1' + path, body, 8000).then(function (r) {
+      if (r.ok && r.body) return { ok: true, data: r.body };
+      return { ok: false, message: apiMessage(r) };
+    }).catch(apiFail);
+  };
+  // 家庭切换 / 删除 / 设备移动后：刷新家庭、快照、应用状态与账号
+  live.refreshAll = function () {
+    return live.refreshHomes().then(function () {
+      return refreshSnapshot();
+    }).then(function () {
+      return refreshApp();
+    }).then(function () {
+      return live.refreshAccounts();
+    }).then(function () { notify(); });
+  };
+  live.applyHomesState = applyHomesState;
+
   // 供扩展模块（platform-live.js / cameras-live.js）主动触发整页重绘与提示
   live.repaint = notify;
   live.toast = function (msg, warn) { if (hooks.toast) hooks.toast(msg, !!warn); };

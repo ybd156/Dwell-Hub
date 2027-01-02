@@ -307,7 +307,7 @@
         return '<div class="info-row"><span>' + r[0] + '</span><button class="room-edit" type="button" data-act="edit-room" aria-label="修改所属房间">' + r[1] + ic('chevron-right') + '</button></div>';
       }
       return '<div class="info-row"><span>' + r[0] + '</span><b>' + r[1] + '</b></div>';
-    }).join('') + '</div>';
+    }).join('') + ((QJ.homesLive && QJ.homesLive.deviceHomeRow) ? QJ.homesLive.deviceHomeRow() : '') + '</div>';
   }
   function brandRow(d) { return ecoTag(d.eco) + '<span style="color:var(--muted);font-weight:500"> · ' + esc(d.proto || '') + '</span>'; }
   // 固件版本：真实设备没上报就如实写“未上报”，不拿演示值或破折号充数。
@@ -631,6 +631,7 @@
     /* 多路开关拆分显示后，父设备本身不在列表里；直接访问父设备地址时落到第一路 */
     if (!d && id && id.indexOf('~') < 0) d = QJ.getDevice(id + '~1');
     if (!d) return notFound('设备');
+    if (QJ.homesLive) QJ.homesLive.currentDeviceId = d._parent || d.id;
     var html;
     switch (d.type) {
       case 'light': html = renderLight(d); break;

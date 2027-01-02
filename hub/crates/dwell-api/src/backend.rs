@@ -5,7 +5,8 @@
 use async_trait::async_trait;
 use dwell_core::app::{AppError, AppState, Automation, RunReport, Scene, SecurityMode};
 use dwell_core::model::{Ack, Device, DeviceCommand};
-use dwell_core::registry::{HomeSnapshot, RegistryEvent};
+use dwell_core::homes::HomesState;
+use dwell_core::registry::{HomeInfo, HomeSnapshot, RegistryEvent};
 use dwell_camera::{
     CameraConfig, CameraError, CameraEvent, CameraEventRecord, CameraInfo, DiscoveredCamera, EventFilter,
     GbPlatformInfo, LiveSubscription, NvrOverview, PtzCommand, PtzPreset, RecordingFilter, RecordingSegment,
@@ -274,6 +275,47 @@ pub trait HubBackend: Send + Sync + 'static {
     /// 只有明确以 `--sim` 启动的实现才应返回 `true`，前端据此标注“模拟设备”。
     fn simulated(&self) -> bool {
         false
+    }
+
+    // ------------------------------------------------------------------
+    // 多家庭：家庭列表、当前家庭与设备归属。
+    // 默认实现按快照里的单个家庭工作，测试替身无需关心。
+    // ------------------------------------------------------------------
+
+    /// 家庭列表与当前家庭。
+    async fn homes(&self) -> Result<HomesState, AppError> {
+        let home = self.snapshot().home;
+        Ok(HomesState::from_info(&home))
+    }
+
+    /// 创建家庭并返回新的家庭状态（不自动切换）。
+    async fn create_home(&self, _name: String) -> Result<HomesState, AppError> {
+        Err(AppError::Unsupported("backend does not support multiple homes".into()))
+    }
+
+    /// 家庭改名。
+    async fn rename_home(&self, _id: &str, _name: String) -> Result<HomesState, AppError> {
+        Err(AppError::Unsupported("backend does not support multiple homes".into()))
+    }
+
+    /// 删除家庭（禁止删除最后一个），同时清理其应用状态。
+    async fn delete_home(&self, _id: &str) -> Result<HomesState, AppError> {
+        Err(AppError::Unsupported("backend does not support multiple homes".into()))
+    }
+
+    /// 切换当前家庭。
+    async fn select_home(&self, _id: &str) -> Result<HomesState, AppError> {
+        Err(AppError::Unsupported("backend does not support multiple homes".into()))
+    }
+
+    /// 把设备分配到某家庭并持久化归属。
+    async fn set_device_home(&self, _device_id: &str, _home_id: &str) -> Result<Device, AppError> {
+        Err(AppError::Unsupported("backend does not support multiple homes".into()))
+    }
+
+    /// 当前家庭的 HomeInfo（供兼容/展示）。
+    async fn current_home(&self) -> Result<HomeInfo, AppError> {
+        Ok(self.snapshot().home)
     }
 
     // ------------------------------------------------------------------

@@ -27,7 +27,8 @@ use dwell_core::app::{
 };
 use dwell_core::model::{cap, Ack, AckCode, AdapterEvent, Device, DeviceCommand, DeviceType, Eco};
 use dwell_core::now_ms;
-use dwell_core::registry::{DeviceRegistry, HomeSnapshot, RegistryEvent};
+use dwell_core::homes::{app_state_key, Home, HomesState, HOMES_STATE_KEY};
+use dwell_core::registry::{DeviceRegistry, HomeInfo, HomeSnapshot, RegistryEvent};
 use dwell_diy::{DiyAdapter, DiyDeviceConfig, DiyDeviceView, DiyError, DiyPairRequest};
 use dwell_energy::{EnergySummary, Reading as EnergyReading};
 use dwell_store::Store;
@@ -91,8 +92,10 @@ pub struct Hub {
     /// 自身弱引用（`spawn_adapters` 时注入），供 `&self` 的 trait 方法追加适配器。
     self_ref: RwLock<Option<std::sync::Weak<Hub>>>,
     store: Option<Arc<Store>>,
-    /// 场景 / 自动化 / 安防 / 消息。写操作串行化并落 SQLite。
-    app: Mutex<AppState>,
+    /// 各家庭的应用状态（home_id → 场景 / 自动化 / 安防 / 消息）。写操作串行化并落 SQLite。
+    apps: Mutex<HashMap<String, AppState>>,
+    /// 多家庭状态：家庭列表与当前家庭，落 SQLite `homes.state`。
+    homes: RwLock<HomesState>,
     /// 用户手动指定的设备房间（覆盖云端房间），落 SQLite `device_rooms`。
     room_overrides: RwLock<HashMap<String, (Option<String>, String)>>,
     /// 设备显示方式偏好（设备 id → `split` / `merged`），落 SQLite settings 的 `display.<id>` 键。
@@ -134,23 +137,59 @@ impl Hub {
         for (idx, ad) in adapters.iter().enumerate() {
             routes.entry(ad.adapter.eco()).or_insert(idx);
         }
-        let app = match &store {
-            Some(s) => match s.get_setting(APP_STATE_KEY) {
-                Ok(Some(json)) => match serde_json::from_str::<AppState>(&json) {
-                    Ok(state) => state,
+        // 多家庭状态：优先读取 homes.state；首次启动 / 旧版本升级时由现有 HomeInfo 初始化。
+        let mut homes_state = match &store {
+            Some(s) => match s.get_setting(HOMES_STATE_KEY) {
+                Ok(Some(json)) => match serde_json::from_str::<HomesState>(&json) {
+                    Ok(st) => st,
                     Err(e) => {
-                        warn!(error = %e, "persisted app state is unreadable; starting from empty state");
-                        AppState::default()
+                        warn!(error = %e, "persisted homes state is unreadable; initializing from home profile");
+                        HomesState::from_info(&registry.home())
                     }
                 },
-                Ok(None) => AppState::default(),
+                Ok(None) => HomesState::from_info(&registry.home()),
                 Err(e) => {
-                    warn!(error = %e, "loading app state failed; starting from empty state");
-                    AppState::default()
+                    warn!(error = %e, "loading homes state failed; initializing from home profile");
+                    HomesState::from_info(&registry.home())
                 }
             },
-            None => AppState::default(),
+            None => HomesState::from_info(&registry.home()),
         };
+        homes_state.normalize();
+        // 当前家庭的名称/ID 以 homes.state 为准，回写注册表，保持 snapshot.home 一致。
+        registry.set_home(homes_state.current_info(&registry.home().timezone));
+        let mut apps: HashMap<String, AppState> = HashMap::new();
+        if let Some(s) = &store {
+            for h in &homes_state.homes {
+                if let Ok(Some(json)) = s.get_setting(&app_state_key(&h.id)) {
+                    match serde_json::from_str::<AppState>(&json) {
+                        Ok(state) => {
+                            apps.insert(h.id.clone(), state);
+                        }
+                        Err(e) => {
+                            warn!(home_id = %h.id, error = %e, "persisted app state is unreadable; starting from empty state");
+                        }
+                    }
+                }
+            }
+            // 兼容旧版单家庭数据：当前家庭还没有独立键时沿用 `app.state.v1`。
+            if !apps.contains_key(&homes_state.current_home_id) {
+                match s.get_setting(APP_STATE_KEY) {
+                    Ok(Some(json)) => match serde_json::from_str::<AppState>(&json) {
+                        Ok(state) => {
+                            apps.insert(homes_state.current_home_id.clone(), state);
+                        }
+                        Err(e) => {
+                            warn!(error = %e, "persisted app state is unreadable; starting from empty state");
+                        }
+                    },
+                    Ok(None) => {}
+                    Err(e) => {
+                        warn!(error = %e, "loading app state failed; starting from empty state");
+                    }
+                }
+            }
+        }
         let room_overrides = match &store {
             Some(s) => match s.load_device_rooms() {
                 Ok(map) => map.into_iter().collect(),
@@ -200,7 +239,8 @@ impl Hub {
             adapter_tokens: std::sync::Mutex::new(HashMap::new()),
             self_ref: RwLock::new(None),
             store,
-            app: Mutex::new(app),
+            apps: Mutex::new(apps),
+            homes: RwLock::new(homes_state),
             room_overrides: RwLock::new(room_overrides),
             display_prefs: RwLock::new(display_prefs),
             trigger_state: std::sync::Mutex::new(HashMap::new()),
@@ -365,7 +405,8 @@ impl Hub {
 
     /// 指定初始应用状态（模拟家居用 [`AppState::demo`]）。仅应在共享 `Arc` 之前调用。
     pub fn with_initial_app(mut self, app: AppState) -> Self {
-        *self.app.get_mut() = app;
+        let cur = self.homes.read().unwrap().current_home_id.clone();
+        self.apps.get_mut().insert(cur, app);
         self
     }
 
@@ -443,7 +484,39 @@ impl Hub {
 
     /// 家庭 ID（写入适配器事件的 home_id）。
     pub fn home_id(&self) -> String {
-        self.registry.snapshot().home.id
+        self.current_home_id()
+    }
+
+    fn current_home_id(&self) -> String {
+        self.homes.read().unwrap().current_home_id.clone()
+    }
+
+    fn homes_snapshot(&self) -> HomesState {
+        self.homes.read().unwrap().clone()
+    }
+
+    fn home_info(&self) -> HomeInfo {
+        let hs = self.homes.read().unwrap();
+        hs.current_info(&self.registry.home().timezone)
+    }
+
+    async fn app_for_current(&self) -> AppState {
+        let id = self.current_home_id();
+        self.apps.lock().await.get(&id).cloned().unwrap_or_default()
+    }
+
+    async fn persist_homes(&self, state: &HomesState) -> Result<(), AppError> {
+        let Some(store) = self.store.clone() else {
+            return Ok(());
+        };
+        let json = serde_json::to_string(state)
+            .map_err(|e| AppError::Persist(format!("serialize homes state failed: {e}")))?;
+        let res = tokio::task::spawn_blocking(move || store.set_setting(HOMES_STATE_KEY, &json)).await;
+        match res {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(e)) => Err(AppError::Persist(format!("persist homes state failed: {e}"))),
+            Err(e) => Err(AppError::Persist(format!("persist task failed: {e}"))),
+        }
     }
 
     /// 根取消令牌；`spawn_adapters` 之前为 `None`。
@@ -622,15 +695,16 @@ impl Hub {
         format!("{prefix}-{}-{seq}", now_ms())
     }
 
-    /// 把应用状态写入 SQLite `settings` 表（没有存储时仅保存在内存）。
-    async fn persist_app(&self, state: &AppState) -> Result<(), AppError> {
+    /// 把某家庭的应用状态写入 SQLite `settings` 表 `app.state:{home_id}`（没有存储时仅保存在内存）。
+    async fn persist_app(&self, home_id: &str, state: &AppState) -> Result<(), AppError> {
         let Some(store) = self.store.clone() else {
             return Ok(());
         };
+        let key = app_state_key(home_id);
         let json = serde_json::to_string(state)
             .map_err(|e| AppError::Persist(format!("serialize app state failed: {e}")))?;
         let res =
-            tokio::task::spawn_blocking(move || store.set_setting(APP_STATE_KEY, &json)).await;
+            tokio::task::spawn_blocking(move || store.set_setting(&key, &json)).await;
         match res {
             Ok(Ok(())) => Ok(()),
             Ok(Err(e)) => Err(AppError::Persist(format!("persist app state failed: {e}"))),
@@ -638,20 +712,22 @@ impl Hub {
         }
     }
 
-    /// 串行修改应用状态：闭包失败则不改内存；落盘失败则回滚内存。
+    /// 串行修改当前家庭的应用状态：闭包失败则不改内存；落盘失败则回滚内存。
     async fn mutate_app<R, F>(&self, f: F) -> Result<(R, AppState), AppError>
     where
         F: FnOnce(&mut AppState) -> Result<R, AppError> + Send,
         R: Send,
     {
-        let mut guard = self.app.lock().await;
-        let backup = guard.clone();
-        let out = f(&mut guard)?;
-        if let Err(e) = self.persist_app(&guard).await {
-            *guard = backup;
+        let home_id = self.current_home_id();
+        let mut guard = self.apps.lock().await;
+        let entry = guard.entry(home_id.clone()).or_default();
+        let backup = entry.clone();
+        let out = f(entry)?;
+        if let Err(e) = self.persist_app(&home_id, entry).await {
+            *entry = backup;
             return Err(e);
         }
-        let snapshot = guard.clone();
+        let snapshot = entry.clone();
         Ok((out, snapshot))
     }
 
@@ -765,8 +841,8 @@ impl Hub {
             match action {
                 AutoAction::Scene { scene_id } => {
                     let scene = {
-                        let guard = self.app.lock().await;
-                        guard.scenes.iter().find(|s| &s.id == scene_id).cloned()
+                        let state = self.app_for_current().await;
+                        state.scenes.iter().find(|s| &s.id == scene_id).cloned()
                     };
                     match scene {
                         Some(scene) => {
@@ -906,7 +982,7 @@ impl Hub {
             }
         }
 
-        let rules = { self.app.lock().await.automations.clone() };
+        let rules = self.app_for_current().await.automations;
         let tz = self.registry.home().timezone.clone();
         for rule in rules {
             if !rule.enabled {
@@ -1060,7 +1136,7 @@ impl Hub {
     pub async fn tick_time_triggers(&self, now: i64) {
         let tz = self.registry.home().timezone.clone();
         let (day, minute) = app::local_day_minute(now, &tz);
-        let rules = { self.app.lock().await.automations.clone() };
+        let rules = self.app_for_current().await.automations;
         for rule in rules {
             if !rule.enabled {
                 continue;
@@ -1274,18 +1350,36 @@ fn commands_for_action(
     Ok(cmds)
 }
 
+/// 校验家庭名称（1–40 个字符，不含控制字符）。
+fn validate_home_name(name: &str) -> Result<String, AppError> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 40 {
+        return Err(AppError::Invalid("家庭名称需为 1–40 个字符".into()));
+    }
+    if name.chars().any(|c| c.is_control()) {
+        return Err(AppError::Invalid("家庭名称不能包含控制字符".into()));
+    }
+    Ok(name.to_string())
+}
+
 #[async_trait]
 impl HubBackend for Hub {
     fn snapshot(&self) -> HomeSnapshot {
         let mut snap = self.registry.snapshot();
+        let hs = self.homes.read().unwrap().clone();
+        let current = hs.current_home_id.clone();
+        snap.home = hs.current_info(&snap.home.timezone);
         let overrides = self.room_overrides.read().unwrap();
         for device in &mut snap.devices {
+            // 设备归属按 home 过滤：空归属或已删除家庭归默认家庭。
+            device.home_id = hs.effective_home_id(&device.home_id);
             if let Some((room_id, room_name)) = overrides.get(&device.id) {
                 device.room_id = room_id.clone();
                 device.room_name = Some(room_name.clone());
             }
         }
         drop(overrides);
+        snap.devices.retain(|d| d.home_id == current);
         snap.display_prefs = self.display_prefs.read().unwrap().clone();
         snap
     }
@@ -1311,9 +1405,134 @@ impl HubBackend for Hub {
         self.simulated
     }
 
+    // ------------------------------------------------------------------
+    // 多家庭
+    // ------------------------------------------------------------------
+
+    async fn homes(&self) -> Result<HomesState, AppError> {
+        Ok(self.homes_snapshot())
+    }
+
+    async fn current_home(&self) -> Result<HomeInfo, AppError> {
+        Ok(self.home_info())
+    }
+
+    async fn create_home(&self, name: String) -> Result<HomesState, AppError> {
+        let name = validate_home_name(&name)?;
+        let mut hs = self.homes_snapshot();
+        let base = format!("home-{}", now_ms());
+        let mut id = base.clone();
+        let mut n = 2u32;
+        while hs.homes.iter().any(|h| h.id == id) {
+            id = format!("{base}-{n}");
+            n += 1;
+        }
+        hs.homes.push(Home {
+            id: id.clone(),
+            name,
+            created_at: now_ms(),
+        });
+        self.persist_homes(&hs).await?;
+        *self.homes.write().unwrap() = hs.clone();
+        self.apps.lock().await.entry(id).or_default();
+        self.registry.publish_homes_changed();
+        Ok(hs)
+    }
+
+    async fn rename_home(&self, id: &str, name: String) -> Result<HomesState, AppError> {
+        let name = validate_home_name(&name)?;
+        let mut hs = self.homes_snapshot();
+        let Some(home) = hs.homes.iter_mut().find(|h| h.id == id) else {
+            return Err(AppError::NotFound(format!("家庭 {id} 不存在")));
+        };
+        if home.name == name {
+            return Ok(hs);
+        }
+        home.name = name;
+        self.persist_homes(&hs).await?;
+        let is_current = hs.current_home_id == id;
+        *self.homes.write().unwrap() = hs.clone();
+        if is_current {
+            self.registry.set_home(hs.current_info(&self.registry.home().timezone));
+        }
+        self.registry.publish_homes_changed();
+        Ok(hs)
+    }
+
+    async fn delete_home(&self, id: &str) -> Result<HomesState, AppError> {
+        let mut hs = self.homes_snapshot();
+        if !hs.homes.iter().any(|h| h.id == id) {
+            return Err(AppError::NotFound(format!("家庭 {id} 不存在")));
+        }
+        if hs.homes.len() <= 1 {
+            return Err(AppError::Invalid("至少保留一个家庭".into()));
+        }
+        hs.homes.retain(|h| h.id != id);
+        if hs.current_home_id == id {
+            hs.current_home_id = hs.homes[0].id.clone();
+        }
+        let default_id = hs.homes[0].id.clone();
+        self.persist_homes(&hs).await?;
+        *self.homes.write().unwrap() = hs.clone();
+        // 清理被删家庭的应用状态（内存 + SQLite）。
+        self.apps.lock().await.remove(id);
+        if let Some(store) = self.store.clone() {
+            let key = app_state_key(id);
+            let _ = tokio::task::spawn_blocking(move || store.delete_setting(&key)).await;
+        }
+        // 被删家庭的设备回归默认家庭并持久化归属。
+        let orphans: Vec<Device> = self
+            .registry
+            .devices()
+            .into_iter()
+            .filter(|d| d.home_id == id)
+            .collect();
+        for mut dev in orphans {
+            dev.home_id = default_id.clone();
+            self.registry.upsert_device(dev.clone());
+            self.persist_device(dev).await;
+        }
+        self.registry.set_home(hs.current_info(&self.registry.home().timezone));
+        self.registry.publish_homes_changed();
+        Ok(hs)
+    }
+
+    async fn select_home(&self, id: &str) -> Result<HomesState, AppError> {
+        let mut hs = self.homes_snapshot();
+        if !hs.homes.iter().any(|h| h.id == id) {
+            return Err(AppError::NotFound(format!("家庭 {id} 不存在")));
+        }
+        if hs.current_home_id == id {
+            return Ok(hs);
+        }
+        hs.current_home_id = id.to_string();
+        self.persist_homes(&hs).await?;
+        *self.homes.write().unwrap() = hs.clone();
+        self.registry.set_home(hs.current_info(&self.registry.home().timezone));
+        self.registry.publish_homes_changed();
+        Ok(hs)
+    }
+
+    async fn set_device_home(&self, device_id: &str, home_id: &str) -> Result<Device, AppError> {
+        if !self.homes.read().unwrap().homes.iter().any(|h| h.id == home_id) {
+            return Err(AppError::NotFound(format!("家庭 {home_id} 不存在")));
+        }
+        let Some(mut device) = self.registry.get(device_id) else {
+            return Err(AppError::NotFound(format!("设备 {device_id} 不存在")));
+        };
+        if device.home_id == home_id {
+            return Ok(device);
+        }
+        device.home_id = home_id.to_string();
+        self.registry.upsert_device(device.clone());
+        self.persist_device(device.clone()).await;
+        self.registry.publish_homes_changed();
+        Ok(device)
+    }
+
     async fn app_state(&self) -> Result<AppState, AppError> {
         // 等待正在进行的写操作完成，而不是把“正忙”当成 500 返回给读接口。
-        Ok(self.app.lock().await.clone())
+        Ok(self.app_for_current().await)
     }
 
     async fn save_scene(&self, scene: Scene) -> Result<AppState, AppError> {
@@ -1354,8 +1573,8 @@ impl HubBackend for Hub {
 
     async fn run_scene(&self, id: &str) -> Result<RunReport, AppError> {
         let scene = {
-            let guard = self.app.lock().await;
-            guard
+            let state = self.app_for_current().await;
+            state
                 .scenes
                 .iter()
                 .find(|s| s.id == id)
@@ -1882,6 +2101,17 @@ impl HubBackend for Hub {
             home.timezone = tz.to_string();
         }
         self.registry.set_home(home.clone());
+        {
+            let mut hs = self.homes.write().unwrap();
+            let cur = hs.current_home_id.clone();
+            if let Some(h) = hs.homes.iter_mut().find(|h| h.id == cur) {
+                h.name = home.name.clone();
+            }
+            let json = serde_json::to_string(&*hs).map_err(|e| AppError::Persist(e.to_string()))?;
+            store
+                .set_setting(HOMES_STATE_KEY, &json)
+                .map_err(|e| AppError::Persist(e.to_string()))?;
+        }
         let profile = serde_json::to_string(&home).map_err(|e| AppError::Persist(e.to_string()))?;
         store
             .set_setting("home.profile", &profile)
@@ -1974,6 +2204,9 @@ impl HubBackend for Hub {
         let device = self.registry.get(&cmd.device_id);
         let ack = match device {
             None => Ack::err(&cmd, AckCode::Invalid, "device not found", now_ms()),
+            Some(dev) if self.homes.read().unwrap().effective_home_id(&dev.home_id) != self.current_home_id() => {
+                Ack::err(&cmd, AckCode::Invalid, "device does not belong to current home", now_ms())
+            }
             Some(dev) => {
                 let managed = {
                     let routes = self.routes.read().unwrap();
@@ -2844,4 +3077,218 @@ mod tests {
             Err(AppError::NotFound(_))
         ));
     }
+    fn msg(id: &str) -> Message {
+        Message::new(id, MessageKind::System, "通知", "正文", 1_700_000_000_000, "bell", "#000", "#fff")
+    }
+
+    #[tokio::test]
+    async fn homes_crud_select_delete_protection_and_restart() {
+        let registry = DeviceRegistry::new(HomeInfo::default());
+        let store = Arc::new(Store::open_in_memory().expect("store"));
+        let hub = Hub::new(registry.clone(), Vec::new(), Some(store.clone()));
+        let initial = hub.homes().await.unwrap();
+        assert_eq!(initial.homes.len(), 1);
+        assert_eq!(initial.current_home_id, initial.homes[0].id);
+        assert_eq!(hub.snapshot().home.id, initial.current_home_id);
+
+        // 名称校验
+        assert!(matches!(hub.create_home("   ".into()).await, Err(AppError::Invalid(_))));
+        assert!(matches!(
+            hub.create_home("x".repeat(41)).await,
+            Err(AppError::Invalid(_))
+        ));
+
+        // 创建
+        let hs = hub.create_home("爸妈家".into()).await.unwrap();
+        assert_eq!(hs.homes.len(), 2);
+        let second_id = hs.homes.iter().find(|h| h.id != initial.current_home_id).unwrap().id.clone();
+        // 默认仍是第一个家庭
+        assert_eq!(hs.current_home_id, initial.current_home_id);
+
+        // 改名
+        let hs = hub.rename_home(&second_id, "老家".into()).await.unwrap();
+        assert_eq!(hs.homes.iter().find(|h| h.id == second_id).unwrap().name, "老家");
+        assert!(matches!(hub.rename_home("nope", "x".into()).await, Err(AppError::NotFound(_))));
+
+        // 切换
+        let hs = hub.select_home(&second_id).await.unwrap();
+        assert_eq!(hs.current_home_id, second_id);
+        assert_eq!(hub.snapshot().home.id, second_id);
+        assert_eq!(hub.snapshot().home.name, "老家");
+        assert!(matches!(hub.select_home("nope").await, Err(AppError::NotFound(_))));
+
+        // 在二号家写入应用状态，删除时应清理
+        hub.save_scene(scene("s-b", "二号家场景", vec![action(LAMP_ID, serde_json::json!({"on": true}))]))
+            .await
+            .unwrap();
+        assert!(store.get_setting(&app_state_key(&second_id)).unwrap().is_some());
+
+        // 删除初始家庭：允许（不是最后一个），当前家庭自动落到剩余家庭
+        let hs = hub.delete_home(&initial.current_home_id).await.unwrap();
+        assert_eq!(hs.homes.len(), 1);
+        assert_eq!(hs.current_home_id, second_id);
+        assert_eq!(hub.snapshot().home.id, second_id);
+        assert!(matches!(hub.delete_home(&second_id).await, Err(AppError::Invalid(_))));
+        assert!(matches!(hub.delete_home("nope").await, Err(AppError::NotFound(_))));
+
+        // 重启恢复
+        drop(hub);
+        let registry2 = DeviceRegistry::new(HomeInfo::default());
+        let hub2 = Hub::new(registry2.clone(), Vec::new(), Some(store));
+        let hs2 = hub2.homes().await.unwrap();
+        assert_eq!(hs2.homes.len(), 1);
+        assert_eq!(hs2.current_home_id, second_id);
+        assert_eq!(hs2.homes[0].name, "老家");
+        assert_eq!(hub2.snapshot().home.id, second_id);
+        assert_eq!(hub2.app_state().await.unwrap().scenes.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn home_switching_isolates_scenes_automations_security_messages() {
+        let (hub, registry, store, _commands) = recording_hub(vec![lamp()], AppState::default());
+        let home_a = hub.homes().await.unwrap().current_home_id;
+        let hs = hub.create_home("二号家".into()).await.unwrap();
+        let home_b = hs.homes.iter().find(|h| h.id != home_a).unwrap().id.clone();
+
+        // 家庭 A：场景 / 自动化 / 安防 / 消息
+        hub.save_scene(scene("s-a", "A 场景", vec![action(LAMP_ID, serde_json::json!({"on": true}))]))
+            .await
+            .unwrap();
+        hub.save_automation(rule(
+            "a-a",
+            Trigger::Time { at: "07:00".into() },
+            vec![AutoAction::Scene { scene_id: "s-a".into() }],
+        ))
+        .await
+        .unwrap();
+        hub.set_security(SecurityMode::Away).await.unwrap();
+        hub.clear_messages().await.unwrap();
+        hub.mutate_app(|st| {
+            st.push_message(msg("m-a"));
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+        // 切到 B：初始为空，不受 A 影响
+        hub.select_home(&home_b).await.unwrap();
+        let b0 = hub.app_state().await.unwrap();
+        assert!(b0.scenes.is_empty());
+        assert!(b0.automations.is_empty());
+        assert!(b0.messages.is_empty());
+        assert_eq!(b0.security, SecurityMode::Disarm);
+
+        // B 独立写入
+        hub.save_scene(scene("s-b", "B 场景", vec![action(LAMP_ID, serde_json::json!({"on": false}))]))
+            .await
+            .unwrap();
+        hub.save_automation(rule(
+            "a-b",
+            Trigger::Time { at: "08:00".into() },
+            vec![AutoAction::Scene { scene_id: "s-b".into() }],
+        ))
+        .await
+        .unwrap();
+        hub.set_security(SecurityMode::Home).await.unwrap();
+        hub.clear_messages().await.unwrap();
+        hub.mutate_app(|st| {
+            st.push_message(msg("m-b"));
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+        // 切回 A：A 的数据保持不变
+        hub.select_home(&home_a).await.unwrap();
+        let a = hub.app_state().await.unwrap();
+        assert_eq!(a.scenes.len(), 1);
+        assert_eq!(a.scenes[0].id, "s-a");
+        assert_eq!(a.automations.len(), 1);
+        assert_eq!(a.automations[0].id, "a-a");
+        assert_eq!(a.messages.len(), 1);
+        assert_eq!(a.messages[0].id, "m-a");
+        assert_eq!(a.security, SecurityMode::Away);
+
+        // A 中按 id 运行 B 的场景：不存在
+        assert!(matches!(hub.run_scene("s-b").await, Err(AppError::NotFound(_))));
+
+        // 重启恢复两个家庭的独立状态
+        drop(hub);
+        let registry2 = DeviceRegistry::new(HomeInfo::default());
+        let hub2 = Hub::new(registry2, Vec::new(), Some(store));
+        assert_eq!(hub2.homes().await.unwrap().current_home_id, home_a);
+        assert_eq!(hub2.app_state().await.unwrap().scenes[0].id, "s-a");
+        hub2.select_home(&home_b).await.unwrap();
+        let b = hub2.app_state().await.unwrap();
+        assert_eq!(b.scenes[0].id, "s-b");
+        assert_eq!(b.automations[0].id, "a-b");
+        assert_eq!(b.messages[0].id, "m-b");
+        assert_eq!(b.security, SecurityMode::Home);
+        drop(registry);
+    }
+
+    #[tokio::test]
+    async fn home_isolation_filters_devices_rejects_cross_home_commands_and_persists_owner() {
+        let (hub, _registry, store, commands) = recording_hub(vec![lamp()], AppState::default());
+        let home_a = hub.homes().await.unwrap().current_home_id;
+        let hs = hub.create_home("二号家".into()).await.unwrap();
+        let home_b = hs.homes.iter().find(|h| h.id != home_a).unwrap().id.clone();
+
+        // 旧设备（home_id 为空）归默认家庭 A
+        let snap_a = hub.snapshot();
+        assert_eq!(snap_a.devices.len(), 1);
+        assert_eq!(snap_a.devices[0].home_id, home_a);
+
+        // 切到 B：看不到 A 的设备
+        hub.select_home(&home_b).await.unwrap();
+        assert!(hub.snapshot().devices.is_empty());
+
+        // 在 B 里控制 A 的设备：拒绝且不下发
+        let cmd = DeviceCommand {
+            msg_id: "cmd-1".into(),
+            device_id: LAMP_ID.into(),
+            capability: cap::POWER.into(),
+            value: serde_json::json!(true),
+            ts: now_ms(),
+        };
+        let ack = hub.command(cmd.clone()).await;
+        assert_eq!(ack.code, AckCode::Invalid);
+        assert!(commands.lock().unwrap().is_empty());
+
+        // 把设备移动到 B
+        let moved = hub.set_device_home(LAMP_ID, &home_b).await.unwrap();
+        assert_eq!(moved.home_id, home_b);
+        assert_eq!(hub.snapshot().devices.len(), 1);
+        assert_eq!(hub.snapshot().devices[0].id, LAMP_ID);
+
+        // 现在在 B 里控制成功
+        let ack = hub.command(cmd.clone()).await;
+        assert_eq!(ack.code, AckCode::Ok);
+        assert_eq!(commands.lock().unwrap().len(), 1);
+
+        // 切回 A：设备不可见，命令再次被拒绝
+        hub.select_home(&home_a).await.unwrap();
+        assert!(hub.snapshot().devices.is_empty());
+        let ack = hub.command(cmd).await;
+        assert_eq!(ack.code, AckCode::Invalid);
+        assert_eq!(commands.lock().unwrap().len(), 1);
+
+        // 参数错误
+        assert!(matches!(hub.set_device_home(LAMP_ID, "nope").await, Err(AppError::NotFound(_))));
+        assert!(matches!(hub.set_device_home("nope", &home_b).await, Err(AppError::NotFound(_))));
+
+        // 重启：当前家庭（A）与设备归属（B）都恢复
+        drop(hub);
+        let registry2 = DeviceRegistry::new(HomeInfo::default());
+        let hub2 = Hub::new(registry2.clone(), Vec::new(), Some(store));
+        hub2.preload_from_store();
+        assert_eq!(hub2.homes().await.unwrap().current_home_id, home_a);
+        assert!(hub2.snapshot().devices.is_empty());
+        hub2.select_home(&home_b).await.unwrap();
+        let snap_b = hub2.snapshot();
+        assert_eq!(snap_b.devices.len(), 1);
+        assert_eq!(snap_b.devices[0].id, LAMP_ID);
+        assert_eq!(snap_b.devices[0].home_id, home_b);
+    }
+
 }

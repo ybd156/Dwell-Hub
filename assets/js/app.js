@@ -1319,7 +1319,7 @@
     sidebar.innerHTML = ''
       + '<div class="sb-brand">' + QJ.brandMark('sb-logo') + '<span class="sb-brand-text"><b>栖居</b><em>全屋智能</em></span></div>'
       + '<button class="sb-home" data-go="#/family" aria-label="' + QJ.esc(homeTitle) + '"><span class="sb-home-ic">' + ic('home-2') + '</span><span class="sb-home-text"><b>' + QJ.esc(homeTitle) + '</b><small><i style="background:' + L.dot + '"></i>' + L.label + '</small></span></button>'
-      + '<div class="sb-label">导航</div>'
+      + ((QJ.homesLive && QJ.homesLive.sidebarSection) ? QJ.homesLive.sidebarSection() : '') + '<div class="sb-label">导航</div>'
       + '<nav class="sb-nav" aria-label="主导航">' + TABS.map(function (t) {
         return '<button class="sb-item" data-go="#/' + t[0] + '" data-tab="' + t[0] + '"><span class="sb-ic">' + ic(t[1]) + '</span><span class="sb-text">' + t[2] + '</span></button>';
       }).join('') + '</nav>'
