@@ -61,6 +61,7 @@ mkdir -p "$STAGE/dwellhub/app/bin" "$STAGE/dwellhub/app/www"
 cp "$BIN" "$STAGE/dwellhub/app/bin/dwelld"
 chmod 755 "$STAGE/dwellhub/app/bin/dwelld"
 cp index.html "$STAGE/dwellhub/app/www/"
+python3 "$ROOT/scripts/stamp-assets.py" "$DISPLAY" "$STAGE/dwellhub/app/www/index.html"
 cp -a assets "$STAGE/dwellhub/app/www/"
 # 先写入 fnpack 能接受的三段占位版本，打包完成后回填为正式版本
 sed -i "s/^version = .*/version = $FNPKG_VERSION/" "$STAGE/dwellhub/manifest"
@@ -122,6 +123,7 @@ USTAGE="$ROOT/.cache/update-stage"
 rm -rf "$USTAGE"; mkdir -p "$USTAGE/www"
 cp "$BIN" "$USTAGE/dwelld"; chmod 755 "$USTAGE/dwelld"
 cp index.html "$USTAGE/www/"; cp -a assets "$USTAGE/www/"
+python3 "$ROOT/scripts/stamp-assets.py" "$DISPLAY" "$USTAGE/www/index.html"
 tar --owner=0 --group=0 -czf "$UPD" -C "$USTAGE" dwelld www
 (cd dist && sha256sum "$(basename "$UPD")" > "$(basename "$UPD").sha256")
 

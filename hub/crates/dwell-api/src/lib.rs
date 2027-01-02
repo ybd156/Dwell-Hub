@@ -35,6 +35,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use axum::extract::{DefaultBodyLimit, Request};
+use axum::http::{header, HeaderValue};
 use axum::middleware::{self, Next};
 use axum::response::Response;
 use axum::routing::{delete, get, post, put};
@@ -305,6 +306,8 @@ fn build_router(
     if cfg.cors_permissive {
         app = app.layer(CorsLayer::permissive());
     }
+    // 静态资源（HTML/CSS/JS）每次都向服务端校验，配合 index.html 里的 ?v= 版本参数避免升级后继续跑旧脚本。
+    app = app.layer(middleware::from_fn(static_cache_headers));
     // 身份与权限：在路由之前校验身份并写入 Identity（路由匹配由内层 Router 完成）。
     app = app.layer(middleware::from_fn_with_state(auth_layer, auth::gateway_auth));
     let inner = app.layer(middleware::from_fn(access_log));
@@ -351,4 +354,17 @@ async fn access_log(req: Request, next: Next) -> Response {
         "http request"
     );
     response
+}
+
+/// 非 API 响应禁用强缓存：浏览器仍可带 ETag 协商 304，但不会在版本升级后继续使用旧前端。
+async fn static_cache_headers(req: Request, next: Next) -> Response {
+    let is_api = req.uri().path().contains("/api/");
+    let mut res = next.run(req).await;
+    if !is_api {
+        res.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-cache, must-revalidate"),
+        );
+    }
+    res
 }

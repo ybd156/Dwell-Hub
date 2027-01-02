@@ -37,8 +37,6 @@
       + '</div><div class="menu menu-c">'
       + menu('settings', '#ECEAE3', '#5E6A62', '通用设置', '', 'data-act="open-settings"')
       + menu('info-circle', '#ECEAE3', '#5E6A62', '系统更新与关于', 'v' + ((QJ.live && QJ.live.version) || '—'), 'data-go="#/update"')
-      + '</div>'
-      + '<div class="menu menu-c">'
       + menu('link', '#E4EEFC', '#2E6FD9', '远程访问', '<span data-remote-badge>' + esc((QJ.remote && QJ.remote.badgeText && QJ.remote.badgeText()) || '未配置') + '</span>', 'data-go="#/remote"')
       + '</div>';
   }

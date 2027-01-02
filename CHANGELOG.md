@@ -4,7 +4,7 @@
 
 更新记录按天汇总：每天只在顶部保留一节 `## [当日最新版本号] - 日期`，当天后续更新在同一节里追加编号条目并更新标题版本号，不再一天堆多条版本记录。`scripts/release.sh` 会校验该小节存在，把它作为 GitHub Release 的版本说明并上传更新包与 SHA-256；应用内「系统更新」页展示同一份记录。
 
-## [2027.102.9] - 2027-01-02
+## [2027.102.10] - 2027-01-02
 1. **跨局域网远程访问（自托管反向中继）**：新增可部署在公网 VPS 的轻量 relay crate `dwell-relay`（`hub/crates/dwell-relay`，axum + tokio）与中枢侧出站客户端 `dwelld::relay_client`。家庭中枢无需公网 IP：主动出站长轮询 `GET /relay/{hub_id}/poll` 取外部请求，转发到本机 `http://127.0.0.1:{api_port}` 后 `POST /relay/{hub_id}/respond/{req_id}` 回传；`POST /relay/{hub_id}/heartbeat` 上报在线/版本/延迟，`GET /relay/{hub_id}/status` 查询在线状态；外部访问走 `/{hub_id}/...`（30s 超时返回 504，中枢离线返回 502，请求体上限 2 MiB）。token 用常量时间比较，支持 `?token=` / `X-Relay-Token` / `Authorization: Bearer`；relay 只做转发不存储业务数据。当前只转发 REST，**WebSocket 暂不转发**（relay 对 Upgrade 请求返回 426），前端经 relay 访问时自动降级为每 3 秒 REST 轮询（状态栏提示「远程中继」，设备控制与刷新可用，状态同步有数秒延迟）。
 2. **远程访问配置与状态接口**：新增 `GET/PUT /api/v1/remote-access`。GET 返回 `enabled/configured/relay_url/hub_id/connected/last_heartbeat/last_error/remote_base_url/token_set/version/latency_ms/requests_forwarded/websocket_forwarding`，**绝不回显 token 明文**；PUT 保存配置并热启动/停止出站长轮询（`token` 留空保留原值，`clear_token:true` 清除）。配置持久化到 SQLite settings `remote_access.config`，也支持 hub.json 的 `remote_access: { enabled, relay_url, hub_id, token }` 段与环境变量 `DWELL_RELAY_URL` / `DWELL_RELAY_TOKEN` / `DWELL_RELAY_HUB_ID` / `DWELL_RELAY_ENABLED`（优先级 store < hub.json < 环境变量）。
 3. **前端「我的 → 远程访问」**：新增 `assets/js/remote-live.js`，说明自托管 relay 部署方式，填写 relay_url / hub_id / token 并保存，实时展示连接状态、最近心跳、延迟、已转发请求数与远程访问地址（可复制）；未配置/未启用/未连接均为真实空态，不写死示例地址或假数据；`bridge.js` 新增 `remoteAccessGet/remoteAccessPut` 并识别 `/{hub_id}/` 远程前缀。
@@ -18,6 +18,8 @@
 8. **NVR 设置页与摄像头设置 API**：新增 `PATCH /api/v1/cameras/{id}/settings`，可不重传密码调整录像计划（关闭/全天/仅移动）、保留天数、单摄像头最大占用与 ONVIF 码流（主/子/自动/指定 token），持久化到摄像头配置并立即生效；设置页同时展示协议（ONVIF / RTSP / GB28181）、编码（H.264 / H.265，H.265 浏览器预览需 ffmpeg 转码）、存储与音频对讲（RTSP PCMU）能力矩阵。
 
 9. **修复 NVR 无入口**：NVR 改为独立路由 `#/nvr`，在「我的」菜单新增「NVR 录像中心」，并在「安防」页始终显示 NVR 入口卡片；不再依赖不存在的 `nvr-home` 虚拟设备。
+10. **修复「我的」页「通用设置」被遮挡**：`assets/js/views/me.js` 中两个 `.menu-c` 共用同一 `grid-area` 导致「通用设置」被「远程访问」覆盖；合并为单个菜单组，通用设置、系统更新与关于、远程访问三行完整显示。
+11. **静态资源防缓存**：`index.html` 引用 CSS/JS 时统一追加 `?v=<版本号>`（`scripts/stamp-assets.py`，打包时自动写入当前版本）；dwell-api 对非 `/api/` 静态响应附加 `Cache-Control: no-cache, must-revalidate`，升级后浏览器/WebView 会重新校验并加载新版脚本，避免界面停在旧版本（如缺少 NVR 入口）。
 
 10. **模块注册表**：新增 `assets/js/registry.js`，功能模块自行注册路由、侧栏项、「我的」菜单项与安防页入口；`app.js` 的路由表/侧栏与 `views-more.js` 的「我的」「安防」只渲染注册结果。NVR 模块改为自注册（侧栏「NVR 监控」、「我的」与「安防」入口），不再把入口硬编码在视图文件里。
 
