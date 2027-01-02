@@ -36,7 +36,9 @@ sha2 = "0.10"
 axum = "0.8.9"
 mdns-sd = "0.23.1"
 if-addrs = "0.15.0"
+base64 = "0.22.1"
 
 [dev-dependencies]
+dwell-relay = { path = "../dwell-relay" }
 dwell-account = { path = "../dwell-account", features = ["test-support"] }
 rcgen = "0.14.7"

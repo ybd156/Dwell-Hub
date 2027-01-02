@@ -21,8 +21,16 @@
      所有接口、快照图、录像、对讲与实时推送都必须带同一前缀，否则会被网关路由到别处。 */
   var APP_BASE = (function () {
     var p = (location.pathname || '/').replace(/\/+$/, '');
-    return p.indexOf('/app/') === 0 ? p : '';
+    if (p.indexOf('/app/') === 0) return p;
+    /* 经自托管 relay 访问时页面在 /{hub_id}/... 下：所有 API 与静态资源都要带同一前缀，
+       否则根绝对路径 /api/v1/* 会被 relay 误判成 hub_id。本地直连（/ 或 /index.html）前缀为空。 */
+    var path = location.pathname || '/';
+    var m = /^\/([A-Za-z0-9_-]{1,64})(?:\/|$)/.exec(path);
+    if (m && !/\.html?$/i.test(path)) return '/' + m[1];
+    return '';
   })();
+  /* 远程模式：经 relay 访问（非飞牛网关的路径前缀）。relay 不转发 WebSocket → 降级为 REST 轮询。 */
+  var REMOTE_MODE = APP_BASE !== '' && APP_BASE.indexOf('/app/') !== 0;
   function apiUrl(path) {
     if (typeof path === 'string' && path.charAt(0) === '/' && path.indexOf('/api/') === 0) return APP_BASE + path;
     return path;
@@ -34,7 +42,8 @@
     simulated: false,
     auth: null,                    // /api/v1/auth/me：当前账号与权限（飞牛网关模式）
     authLoaded: false,              // 后端是否为 --sim 模拟家居（/health.simulated），true 时绝不可标成真机在线
-    wsState: 'idle',               // idle | connecting | open | closed
+    wsState: 'idle',               // idle | connecting | open | closed | polling（远程模式降级）
+    remoteMode: false,              // 是否经自托管 relay 远程访问（实时推送降级为 REST 轮询）
     lastError: '',
     seq: 0,
     homeName: '',
@@ -1187,8 +1196,27 @@
     reconnectTimer = setTimeout(function () { reconnectTimer = null; connectWS(); }, delay);
   }
 
+  var pollTimer = null;
+  /* 远程模式：relay 暂不转发 WebSocket，用 REST 轮询补拉快照与应用状态（远程访问设置页不打扰用户输入）。 */
+  function startRestPolling() {
+    if (pollTimer) return;
+    pollTimer = setInterval(function () {
+      if (live.mode !== 'live' || document.hidden) return;
+      if ((location.hash || '').indexOf('#/remote') === 0) return;
+      refreshSnapshot();
+      refreshApp();
+    }, 3000);
+  }
+
   function connectWS() {
     if (live.mode !== 'live' || !window.WebSocket) return;
+    if (REMOTE_MODE) {
+      live.remoteMode = true;
+      live.wsState = 'polling';
+      notify();
+      startRestPolling();
+      return;
+    }
     try { if (live.ws && live.ws.readyState <= 1) live.ws.close(); } catch (e) { /* noop */ }
     var proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     var ws;
@@ -1332,6 +1360,20 @@
       return r.ok ? { ok: true } : { ok: false, message: apiMessage(r) };
     }).catch(apiFail);
   };
+  /* ---------------- 远程访问（自托管反向中继） ---------------- */
+  live.remoteAccessGet = function () {
+    return fetchJSON('/api/v1/remote-access', {}, 8000).then(function (r) {
+      if (r.ok && r.body && typeof r.body.enabled === 'boolean') return { ok: true, view: r.body };
+      return { ok: false, message: apiMessage(r) };
+    }).catch(apiFail);
+  };
+  live.remoteAccessPut = function (patch) {
+    return sendJSON('PUT', '/api/v1/remote-access', patch || {}, 12000).then(function (r) {
+      if (r.ok && r.body && typeof r.body.enabled === 'boolean') return { ok: true, view: r.body };
+      return { ok: false, message: apiMessage(r) };
+    }).catch(apiFail);
+  };
+
   // 供扩展模块（platform-live.js / cameras-live.js）主动触发整页重绘与提示
   live.repaint = notify;
   live.toast = function (msg, warn) { if (hooks.toast) hooks.toast(msg, !!warn); };
@@ -1347,21 +1389,22 @@
     var n = QJ.store.devices.length;
     if (live.mode === 'live') {
       var open = live.wsState === 'open';
+      var polling = live.wsState === 'polling';
       if (live.simulated) {
         return {
           mode: 'live', simulated: true, dot: '#F2C572',
-          label: open ? '模拟中枢已连接' : '模拟中枢重连中…',
-          detail: (open ? '模拟设备 · ' : '推送断开 · ') + n + ' 台 · 非真机',
+          label: open ? '模拟中枢已连接' : (polling ? '模拟中枢已连接（远程轮询）' : '模拟中枢重连中…'),
+          detail: (open ? '模拟设备 · ' : (polling ? '远程轮询 · ' : '推送断开 · ')) + n + ' 台 · 非真机',
           hub: '模拟中枢 · 非真机',
           hubSub: '模拟设备 ' + n + ' 台 · 仅用于联调演示'
         };
       }
       return {
         mode: 'live', simulated: false, dot: '#7FE0A8',
-        label: open ? '家庭中枢已连接' : '家庭中枢重连中…',
-        detail: open ? '实时同步 · ' + n + ' 台设备' : '推送断开 · 正在重连',
+        label: open ? '家庭中枢已连接' : (polling ? '家庭中枢已连接（远程中继）' : '家庭中枢重连中…'),
+        detail: open ? '实时同步 · ' + n + ' 台设备' : (polling ? '远程模式 · 实时推送降级为轮询 · ' + n + ' 台' : '推送断开 · 正在重连'),
         hub: (live.homeName || '我的家') + ' · 中枢在线',
-        hubSub: '固件 v' + (live.version || '—') + ' · ' + n + ' 台设备'
+        hubSub: '固件 v' + (live.version || '—') + ' · ' + n + ' 台设备' + (polling ? ' · 经 relay' : '')
       };
     }
     if (live.mode === 'offline') {

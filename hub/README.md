@@ -192,6 +192,45 @@ node scripts/e2e-sim.mjs target/release/dwelld            # 模拟家居端到�
 - 米家设备刚上线时先以「在线、属性为空」出现，随后适配器逐属性 `proxy/get`（同一设备 ≥ 0.1 s 间隔）补齐，约 0.3–1 s。**这期间 App 会短暂看到属性不全的设备**，前端需要容忍缺字段；e2e 脚本按「台灯 on/bri/ct、灯控 on、门窗 open 都已出现」等待后再断言（最初版本只等「属性非空」，导致 10 次里有 3 次误报，已修正为按具体键等待；Hub 本身无问题）。
 - 以上延迟与稳定性数字均来自模拟模式；release 与 debug 的米家延迟几乎相同（约 44 ms），更像是模拟 MQTT 往返的固有等待而非 CPU 开销。
 
+## 5.1 远程访问（自托管反向中继，跨局域网）
+
+家庭中枢没有公网 IP 时，可在有公网 IP 的服务器上部署轻量 relay，由中枢**主动出站**长轮询连接，外部浏览器经 relay 访问。relay 只做请求/响应转发，不存储任何业务数据。
+
+**1) 部署 relay（公网服务器，Linux x86_64 示例）**
+
+```bash
+cd hub && cargo build --release -p dwell-relay --offline
+# 产物：hub/target/release/dwell-relay
+./dwell-relay --bind 0.0.0.0:8790 --token "$(openssl rand -hex 32)" --hub-id home-1
+```
+
+- 参数：`--bind`（或 `RELAY_BIND`，默认 `0.0.0.0:8790`）、`--token`（必需，或 `RELAY_TOKEN`）、`--hub-id`（可选，或 `RELAY_HUB_ID`，设置后只接受该 hub_id，其它返回 404）、`--request-timeout`（默认 30s）、`--poll-timeout`（默认 25s）；`--help` / `--version`。
+- 防火墙/安全组放行 8790；**强烈建议**用 Caddy / Nginx 反代并启用 HTTPS（只对外暴露 443，代理透传 `Host` 与 `X-Forwarded-Proto`，relay 据此生成 `remote_base_url`）。
+- 健康检查：`GET /healthz`。
+
+**2) 中枢侧配置**（三选一，优先级 store < hub.json < 环境变量）
+
+- 前端：「我的 → 远程访问」填写 relay 地址（如反代后的 `https://relay.example.com`）、hub_id、token 并勾选启用，保存即热生效（持久化到 SQLite settings `remote_access.config`）。
+- hub.json：`"remote_access": { "enabled": true, "relay_url": "https://relay.example.com", "hub_id": "home-1", "token": "<与 --token 相同>" }`。
+- 环境变量：`DWELL_RELAY_URL`、`DWELL_RELAY_TOKEN`、`DWELL_RELAY_HUB_ID`（只给 URL+TOKEN 时 hub_id 缺省 `dwell-home`）、`DWELL_RELAY_ENABLED=0` 可显式禁用。
+
+**3) 接口**
+
+- `GET /api/v1/remote-access`：`enabled / configured / relay_url / hub_id / connected / last_heartbeat / last_error / remote_base_url / token_set / version / latency_ms / requests_forwarded / websocket_forwarding`；**不回显 token**。
+- `PUT /api/v1/remote-access`：`{ enabled?, relay_url?, hub_id?, token?, clear_token? }`；`token` 留空或省略保留已保存值；启用时要求三项齐全；保存后立即重启出站轮询。
+
+**4) relay 协议**
+
+- 中枢侧（需 token：`?token=`、`X-Relay-Token` 或 `Authorization: Bearer`，常量时间比较）：`GET /relay/{hub_id}/poll` 长轮询取 `{req_id, method, path, headers, body_base64}`（无请求 204）；`POST /relay/{hub_id}/respond/{req_id}` 回传 `{status, headers, body_base64}`；`POST /relay/{hub_id}/heartbeat` `{version, latency_ms}`；`GET /relay/{hub_id}/status`。
+- 外部访问：任意方法 `/{hub_id}/...`（去掉 `/{hub_id}` 前缀后转发到中枢，保留方法/路径/查询串/请求头/请求体）；请求体上限 2 MiB（413）；中枢离线（45s 内无心跳/轮询）返回 502 `hub_offline`；等待回传超时返回 504 `hub_timeout`；带 CORS 与 OPTIONS 预检。
+- **限制**：WebSocket Upgrade 暂不转发（返回 426 `websocket_unsupported`）。经 relay 打开前端时 `bridge.js` 自动把实时推送降级为每 3 秒 REST 轮询（状态栏显示「远程中继」），设备控制、快照刷新、设置页可用，状态变化有数秒延迟；摄像头实时流（MJPEG/fMP4/WS）等长连接未经 relay 验证，建议局域网使用。静态资源需由中枢托管（`static_dir`，真机模式默认自动寻找仓库根目录 `index.html`）。
+
+**5) 安全提示**
+
+- **relay token 即家庭中枢的控制权**：务必使用高强度随机值（如 `openssl rand -hex 32`），只通过 HTTPS 传输，不要写进公开链接或截图；泄露后立即更换 `--token` 与中枢配置中的 token。
+- relay 只转发请求/响应，不落盘业务数据；但公网部署仍需限制端口暴露面（只开 443 反代）、保持系统与依赖更新。
+- 独立 TCP 模式的 dwelld 本身无登录鉴权，relay 的 token 是唯一入口凭据；不要把 8787 直接映射公网。
+
 ## 6. 已知缺口（有意暂不做或尚未接入）
 
 - 认证依赖飞牛统一网关：网关模式下 `dwell-api` 只监听 Unix Socket，身份取自网关注入的 `X-Trim-Userid` / `X-Trim-Username` / `X-Trim-Isadmin`，应用没有独立密码体系；独立 TCP 模式仍无身份校验、无 TLS，只适合可信局域网，不要把 8787 直接映射公网。

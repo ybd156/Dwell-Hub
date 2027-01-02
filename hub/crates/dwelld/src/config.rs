@@ -9,6 +9,7 @@ use anyhow::{anyhow, bail, Context};
 use serde::Deserialize;
 
 use dwell_core::registry::HomeInfo;
+use crate::relay_client::RemoteAccessFileConfig;
 use dwell_gree::{GreeConfig, GreeDeviceConfig, GreeEncryption};
 use dwell_midea::adapter::{MideaConfig, MideaDeviceConfig, MideaKind};
 use dwell_xiaomi::{XiaomiConfig, XiaomiCredentials};
@@ -27,6 +28,9 @@ pub struct FileConfig {
     pub xiaomi: Option<XiaomiSection>,
     pub midea: Option<MideaSection>,
     pub gree: Option<GreeSection>,
+    /// 远程访问（自托管反向中继）配置；字段缺省时沿用 SQLite 中已保存的值，环境变量 `DWELL_RELAY_*` 优先级最高。
+    #[serde(default)]
+    pub remote_access: Option<RemoteAccessFileConfig>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -13,6 +13,7 @@ members = [
     "crates/dwell-diy",
     "crates/dwell-energy",
     "crates/dwelld",
+    "crates/dwell-relay",
 ]
 
 [workspace.package]

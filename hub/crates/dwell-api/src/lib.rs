@@ -25,6 +25,7 @@ mod diy;
 mod energy;
 mod error;
 mod metrics;
+mod remote;
 mod rest;
 mod setup;
 mod update;
@@ -48,7 +49,7 @@ pub use backend::{
     AccountBindingView, AccountDiscoverRequest, AccountDiscoverResult, AccountSyncResult,
     AttachDeviceRequest, BindAccountRequest, BindAccountResult, CloudDeviceView, DeviceAddress,
     DiscoveredAccountDevice, EnergyImportResult, HubBackend, OAuthCompleteRequest,
-    OAuthStartRequest, OAuthStartView, PendingDevice,
+    OAuthStartRequest, OAuthStartView, PendingDevice, RemoteAccessUpdate, RemoteAccessView,
 };
 pub use dwell_diy::{DiyDeviceConfig, DiyDeviceView, DiyError, DiyPairRequest};
 pub use dwell_energy::{EnergyKind, EnergySummary, Reading};
@@ -262,6 +263,10 @@ fn build_router(
         .route("/update/apply", post(update::apply_update))
         .route("/update/settings", put(update::put_update_settings))
         .route("/update/changelog", get(update::get_changelog))
+        .route(
+            "/remote-access",
+            get(remote::get_remote_access).put(remote::put_remote_access),
+        )
         .route("/ws", get(ws::ws_handler))
         .fallback(rest::api_not_found)
         .method_not_allowed_fallback(rest::method_not_allowed)

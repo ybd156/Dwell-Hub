@@ -12,7 +12,10 @@ use axum::http::{HeaderMap, Request, StatusCode};
 use axum::Router;
 use futures_util::{SinkExt, StreamExt};
 use http_body_util::BodyExt;
-use dwell_api::{router_with_metrics, ApiConfig, ApiError, ApiMetrics, HubBackend, MemberPolicy};
+use dwell_api::{
+    router_with_metrics, ApiConfig, ApiError, ApiMetrics, HubBackend, MemberPolicy, RemoteAccessUpdate,
+    RemoteAccessView,
+};
 use dwell_core::model::{Ack, AckCode, Device, DeviceCommand, DeviceType, Eco};
 use dwell_core::registry::{HomeInfo, HomeSnapshot, RegistryEvent};
 use dwell_core::AdapterHealth;
@@ -36,6 +39,7 @@ pub struct FakeBackend {
     adapter_list: Mutex<Vec<AdapterHealth>>,
     ping_ok: AtomicBool,
     member_policy: Mutex<MemberPolicy>,
+    remote: Mutex<RemoteAccessView>,
 }
 
 impl FakeBackend {
@@ -54,6 +58,7 @@ impl FakeBackend {
             adapter_list: Mutex::new(Vec::new()),
             ping_ok: AtomicBool::new(true),
             member_policy: Mutex::new(MemberPolicy::Readonly),
+            remote: Mutex::new(RemoteAccessView::default()),
         })
     }
 
@@ -113,6 +118,39 @@ impl HubBackend for FakeBackend {
 
     fn ping(&self) -> bool {
         self.ping_ok.load(Ordering::SeqCst)
+    }
+
+    async fn remote_access(&self) -> Result<dwell_api::RemoteAccessView, dwell_core::app::AppError> {
+        Ok(self.remote.lock().expect("remote lock").clone())
+    }
+
+    async fn set_remote_access(
+        &self,
+        req: RemoteAccessUpdate,
+    ) -> Result<dwell_api::RemoteAccessView, dwell_core::app::AppError> {
+        let mut v = self.remote.lock().expect("remote lock");
+        if let Some(enabled) = req.enabled {
+            v.enabled = enabled;
+        }
+        if let Some(url) = req.relay_url {
+            v.relay_url = (!url.is_empty()).then_some(url);
+        }
+        if let Some(hub) = req.hub_id {
+            v.hub_id = (!hub.is_empty()).then_some(hub);
+        }
+        if req.clear_token == Some(true) {
+            v.token_set = false;
+        }
+        if req.token.as_deref().map(|t| !t.trim().is_empty()).unwrap_or(false) {
+            v.token_set = true;
+        }
+        v.configured = v.relay_url.is_some() && v.hub_id.is_some() && v.token_set;
+        v.remote_base_url = if v.enabled && v.configured {
+            Some(format!("{}/{}", v.relay_url.clone().unwrap_or_default(), v.hub_id.clone().unwrap_or_default()))
+        } else {
+            None
+        };
+        Ok(v.clone())
     }
 
     fn member_policy(&self) -> MemberPolicy {
@@ -380,3 +418,4 @@ pub async fn wait_until(limit: Duration, mut cond: impl FnMut() -> bool) -> bool
         sleep(Duration::from_millis(5)).await;
     }
 }
+

@@ -688,6 +688,83 @@ pub trait HubBackend: Send + Sync + 'static {
             "backend does not support energy import".into(),
         ))
     }
+
+    // ------------------------------------------------------------------
+    // 远程访问（自托管反向中继）。
+    // 默认不支持；真实中枢（dwelld）覆盖实现，测试替身无需关心。
+    // ------------------------------------------------------------------
+
+    /// 查询远程访问配置与连接状态。**绝不包含 token**。
+    async fn remote_access(&self) -> Result<RemoteAccessView, AppError> {
+        Err(AppError::Unsupported(
+            "backend does not support remote access".into(),
+        ))
+    }
+
+    /// 保存远程访问配置并热启动/停止出站长轮询；返回最新状态（不含 token）。
+    async fn set_remote_access(&self, _req: RemoteAccessUpdate) -> Result<RemoteAccessView, AppError> {
+        Err(AppError::Unsupported(
+            "backend does not support remote access".into(),
+        ))
+    }
+}
+
+/// 远程访问（自托管反向中继）状态视图。**绝不包含 token 明文**。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteAccessView {
+    /// 用户是否希望启用远程访问。
+    pub enabled: bool,
+    /// relay_url / hub_id / token 是否都已具备。
+    pub configured: bool,
+    /// relay 地址（已去掉末尾 `/`）；未配置时为 `null`。
+    #[serde(default)]
+    pub relay_url: Option<String>,
+    /// 本中枢在 relay 上的 hub_id；未配置时为 `null`。
+    #[serde(default)]
+    pub hub_id: Option<String>,
+    /// 是否已与 relay 建立有效长轮询（最近一次心跳/轮询成功）。
+    pub connected: bool,
+    /// 最近一次成功心跳/轮询的时间（Unix 毫秒）。
+    #[serde(default)]
+    pub last_heartbeat: Option<i64>,
+    /// 最近一次失败原因；恢复正常后清空。
+    #[serde(default)]
+    pub last_error: Option<String>,
+    /// 远程访问基地址（如 `https://relay.example.com/<hub_id>`）；未启用/未配置时为 `null`。
+    #[serde(default)]
+    pub remote_base_url: Option<String>,
+    /// 是否已保存 token（只返回布尔值，不返回 token 本身）。
+    pub token_set: bool,
+    /// 中枢版本号（上报给 relay）。
+    #[serde(default)]
+    pub version: Option<String>,
+    /// 最近一次到 relay 的往返延迟（毫秒）。
+    #[serde(default)]
+    pub latency_ms: Option<i64>,
+    /// 已通过 relay 转发的请求数。
+    pub requests_forwarded: u64,
+    /// relay 是否转发 WebSocket；当前为 `false`，远程模式下前端实时推送降级为轮询。
+    pub websocket_forwarding: bool,
+}
+
+/// `PUT /api/v1/remote-access` 请求体。字段缺省表示保持原值。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteAccessUpdate {
+    /// 是否启用；缺省保持原值。
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    /// relay 基地址，如 `https://relay.example.com`；空字符串表示清空。
+    #[serde(default)]
+    pub relay_url: Option<String>,
+    /// 本中枢在 relay 上的 hub_id（字母/数字/-/_，1-64 位）；空字符串表示清空。
+    #[serde(default)]
+    pub hub_id: Option<String>,
+    /// relay token；缺省或空字符串表示保留已保存的 token。
+    #[serde(default)]
+    pub token: Option<String>,
+    /// 为 `true` 时清除已保存的 token。
+    #[serde(default)]
+    pub clear_token: Option<bool>,
 }
 
 /// `POST /api/v1/energy/readings` 的响应。

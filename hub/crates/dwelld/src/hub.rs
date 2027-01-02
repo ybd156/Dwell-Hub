@@ -120,6 +120,8 @@ pub struct Hub {
     diy: Option<Arc<DiyAdapter>>,
     /// 能源读数（手工导入 / 本地计量）；落 SQLite settings `energy.readings`。
     energy: RwLock<Vec<EnergyReading>>,
+    /// 远程访问（自托管反向中继）管理器；由 `dwelld` 启动流程在 `Arc<Hub>` 之后挂载。
+    remote: std::sync::OnceLock<Arc<crate::relay_client::RelayManager>>,
 }
 
 impl Hub {
@@ -215,7 +217,19 @@ impl Hub {
             data_dir: None,
             diy: None,
             energy: RwLock::new(energy_readings),
+            remote: std::sync::OnceLock::new(),
         }
+    }
+
+    /// 挂载远程访问（自托管反向中继）管理器。仅应在共享 `Arc` 之后、服务启动前调用一次。
+    pub fn attach_remote(&self, remote: Arc<crate::relay_client::RelayManager>) {
+        let _ = self.remote.set(remote);
+    }
+
+    /// 已挂载的远程访问管理器（测试或启动流程使用）。
+    #[allow(dead_code)]
+    pub fn remote_manager(&self) -> Option<&Arc<crate::relay_client::RelayManager>> {
+        self.remote.get()
     }
 
     /// 挂载摄像头子系统（`dwelld` 真实模式使用）。
@@ -2151,6 +2165,20 @@ impl HubBackend for Hub {
     async fn energy_clear(&self) -> Result<(), AppError> {
         self.energy.write().unwrap().clear();
         self.persist_energy(&[])
+    }
+
+    async fn remote_access(&self) -> Result<dwell_api::RemoteAccessView, AppError> {
+        match self.remote.get() {
+            Some(m) => Ok(m.view()),
+            None => Ok(dwell_api::RemoteAccessView::default()),
+        }
+    }
+
+    async fn set_remote_access(&self, req: dwell_api::RemoteAccessUpdate) -> Result<dwell_api::RemoteAccessView, AppError> {
+        match self.remote.get() {
+            Some(m) => m.update(req),
+            None => Err(AppError::Unsupported("当前中枢未启用远程访问子系统".into())),
+        }
     }
 }
 
