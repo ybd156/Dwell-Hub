@@ -632,6 +632,17 @@ pub trait HubBackend: Send + Sync + 'static {
     }
 
     /// 某台摄像头的录像片段（新→旧）。
+    /// 增量更新摄像头设置（录像计划、保留策略、码流）。
+    async fn update_camera_settings(
+        &self,
+        _id: &str,
+        _patch: dwell_camera::CameraSettingsPatch,
+    ) -> Result<CameraInfo, CameraError> {
+        Err(CameraError::Unsupported(
+            "backend does not support updating camera settings".into(),
+        ))
+    }
+
     async fn camera_recordings(&self, _id: &str) -> Result<Vec<RecordingSegment>, CameraError> {
         Err(CameraError::Unsupported("backend does not support cameras".into()))
     }

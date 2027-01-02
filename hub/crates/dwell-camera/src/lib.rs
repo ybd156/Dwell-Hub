@@ -179,6 +179,23 @@ pub struct CameraConfig {
     pub max_storage_mb: Option<u64>,
 }
 
+/// 摄像头运行设置增量更新（不重新填写连接凭据即可调整录像计划、保留策略与码流）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CameraSettingsPatch {
+    /// 录像计划：`off` / `always` / `motion`；缺省不改。
+    #[serde(default)]
+    pub record_mode: Option<RecordMode>,
+    /// 录像保留天数（1–3650）；传 `0` 表示取消按时间清理；缺省不改。
+    #[serde(default)]
+    pub retention_days: Option<u32>,
+    /// 单摄像头最大录像占用 MB；传 `0` 表示取消容量限制；缺省不改。
+    #[serde(default)]
+    pub max_storage_mb: Option<u64>,
+    /// ONVIF 码流 token（`main` / `sub` / `auto` / 指定 token）；传空串表示恢复自动；缺省不改。
+    #[serde(default)]
+    pub profile_token: Option<String>,
+}
+
 /// 录像计划模式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]

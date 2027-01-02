@@ -814,6 +814,12 @@
       return refreshCameras().then(function () { return { ok: true, camera: r.body }; });
     }).catch(cameraFail);
   };
+  live.cameraSettings = function (id, patch) {
+    return sendJSON('PATCH', '/api/v1/cameras/' + encodeURIComponent(id) + '/settings', patch || {}, 15000).then(function (r) {
+      if (!r.ok) return { ok: false, message: apiMessage(r) };
+      return refreshCameras().then(function () { return { ok: true, camera: r.body }; });
+    }).catch(cameraFail);
+  };
   live.cameraRecordings = function (id) {
     return fetchJSON('/api/v1/cameras/' + encodeURIComponent(id) + '/recordings', {}, 8000).then(function (r) {
       if (r.ok && Array.isArray(r.body && r.body.recordings)) return { ok: true, list: r.body.recordings };

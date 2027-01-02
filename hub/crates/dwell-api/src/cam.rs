@@ -90,6 +90,25 @@ pub(crate) async fn post_camera(
     }
 }
 
+/// `PATCH /api/v1/cameras/{id}/settings`：调整录像计划、保留策略与码流，不需要重传密码。
+pub(crate) async fn patch_camera_settings(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    payload: Result<Json<dwell_camera::CameraSettingsPatch>, JsonRejection>,
+) -> Response {
+    let Json(patch) = match payload {
+        Ok(j) => j,
+        Err(rejection) => {
+            return ErrorBody::new("invalid_json", rejection.body_text())
+                .respond(StatusCode::BAD_REQUEST)
+        }
+    };
+    match state.backend.update_camera_settings(&id, patch).await {
+        Ok(info) => Json(info).into_response(),
+        Err(e) => cam_error(e),
+    }
+}
+
 /// `DELETE /api/v1/cameras/{id}`
 pub(crate) async fn delete_camera(
     State(state): State<AppState>,

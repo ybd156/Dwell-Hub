@@ -55,7 +55,7 @@ pub use dwell_diy::{DiyDeviceConfig, DiyDeviceView, DiyError, DiyPairRequest};
 pub use dwell_energy::{EnergyKind, EnergySummary, Reading};
 pub use dwell_camera::{
     CameraConfig, CameraError, CameraEvent, CameraEventKind, CameraEventRecord, CameraInfo, CameraProfileView,
-    CameraStorage, DiscoveredCamera, EventClip, EventFilter, GbConfigView, GbChannel, GbConfig, GbPlatformInfo,
+    CameraSettingsPatch, CameraStorage, DiscoveredCamera, EventClip, EventFilter, GbConfigView, GbChannel, GbConfig, GbPlatformInfo,
     LiveMsg, LiveSubscription, NvrOverview, NvrStorage, Protocol, PtzCommand, PtzPreset, RecordMode, RecordingFilter,
     RecordingSegment, TalkSession,
 };
@@ -237,6 +237,7 @@ fn build_router(
         .route("/cameras/gb", get(cam::gb_info))
         .route("/cameras/{id}", delete(cam::delete_camera))
         .route("/cameras/{id}/refresh", post(cam::refresh_camera))
+        .route("/cameras/{id}/settings", axum::routing::patch(cam::patch_camera_settings))
         .route("/cameras/{id}/snapshot", get(cam::camera_snapshot))
         .route("/cameras/{id}/ptz", post(cam::camera_ptz))
         .route("/cameras/{id}/live", get(cam::camera_live))

@@ -1927,6 +1927,16 @@ impl HubBackend for Hub {
         self.camera_manager()?.refresh(id).await
     }
 
+    async fn update_camera_settings(
+        &self,
+        id: &str,
+        patch: dwell_camera::CameraSettingsPatch,
+    ) -> Result<CameraInfo, CameraError> {
+        let info = self.camera_manager()?.update_settings(id, patch).await?;
+        self.persist_cameras().await;
+        Ok(info)
+    }
+
     async fn discover_cameras(&self, timeout_ms: u64) -> Result<Vec<DiscoveredCamera>, CameraError> {
         Ok(self.camera_manager()?.discover(timeout_ms).await)
     }

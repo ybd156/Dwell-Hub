@@ -372,6 +372,34 @@ impl CameraManager {
         v
     }
 
+    /// 增量更新摄像头设置：录像计划、保留天数、容量上限与码流选择。
+    /// 复用 `add` 的凭据合并与探测流程，不需要前端回传密码。
+    pub async fn update_settings(
+        &self,
+        id: &str,
+        patch: crate::CameraSettingsPatch,
+    ) -> Result<CameraInfo> {
+        let mut cfg = self
+            .config(id)
+            .await
+            .ok_or_else(|| CameraError::NotFound(id.to_string()))?;
+        if let Some(mode) = patch.record_mode {
+            cfg.record_mode = mode;
+            cfg.record = mode.is_on();
+        }
+        if let Some(days) = patch.retention_days {
+            cfg.retention_days = if days == 0 { None } else { Some(days.min(3650)) };
+        }
+        if let Some(mb) = patch.max_storage_mb {
+            cfg.max_storage_mb = if mb == 0 { None } else { Some(mb.min(1_048_576)) };
+        }
+        if let Some(token) = patch.profile_token {
+            let token = token.trim().to_string();
+            cfg.profile_token = if token.is_empty() { None } else { Some(token) };
+        }
+        self.add(cfg).await
+    }
+
     pub async fn info(&self, id: &str) -> Option<CameraInfo> {
         let rt = self.inner.cameras.read().await.get(id).cloned()?;
         let mut info = rt.info.lock().await.clone();
