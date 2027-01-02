@@ -10,6 +10,8 @@ members = [
     "crates/dwell-sim",
     "crates/dwell-account",
     "crates/dwell-camera",
+    "crates/dwell-diy",
+    "crates/dwell-energy",
     "crates/dwelld",
 ]
 

@@ -1,0 +1,21 @@
+[package]
+name = "dwell-diy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "栖居自研设备接入（ESP32 / ESP8266）：统一 JSON 协议的 HTTP 适配器、配对 token 与能力声明"
+
+[dependencies]
+dwell-core = { path = "../dwell-core" }
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+reqwest.workspace = true
+
+[dev-dependencies]
+axum = "0.8.9"

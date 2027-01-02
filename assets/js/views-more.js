@@ -220,9 +220,9 @@
 
   /* ================================================================ 能源 */
   QJV.energy = function () {
-    return '<div class="page-head"><div><div class="eyebrow">全屋用电 · 未接入计量</div><h1 class="page-title">能源</h1></div></div>'
-      + '<div class="empty">' + ic('bolt') + '<b>用电计量尚未接入</b><span>家庭中枢目前没有各设备的真实功率/电量数据，因此这里不显示任何数字，也不会用示例数据代替。</span></div>'
-      + '<div class="tip-card">' + ic('info-circle') + '<span>接入带计量功能的插座或生态开放平台的能耗接口后，这里才会出现真实用电统计。</span></div>';
+    if (QJ.platformLive) return QJ.platformLive.energyHtml();
+    return '<div class="page-head"><div><div class="eyebrow">能源 · 手工导入 / 本地计量</div><h1 class="page-title">能源</h1></div></div>'
+      + '<div class="empty">' + ic('bolt') + '<b>能源模块未加载</b><span>请确认 assets/js/platform-live.js 已随页面加载；这里不显示任何示例数据。</span></div>';
   };
 
   /* ================================================================ 消息中心 */
@@ -264,7 +264,7 @@
       + menu('home-2', '#E3F4E9', '#1F7A4D', '家庭管理', '仅本机', 'data-go="#/family"')
       + menu('link', '#E4EEFC', '#2E6FD9', '生态接入', ecoN + ' 个已连接', 'data-go="#/ecosystems"')
       + menu('key', '#E4EEFC', '#2E6FD9', '账号绑定', ((QJ.live && QJ.live.accounts && QJ.live.accounts.length) || 0) + ' 个已绑定', 'data-go="#/accounts"')
-      + menu('bolt', '#FBEBD3', '#C2781A', '用电统计', '未接入', 'data-go="#/energy"')
+      + menu('bolt', '#FBEBD3', '#C2781A', '能源与用电', (QJ.platformLive && QJ.platformLive.energyHasData()) ? (QJ.platformLive.energyReadings() + ' 条读数') : '手工导入', 'data-go="#/energy"')
       + '</div><div class="menu menu-b">'
       + menu('plus', '#DDEBE2', '#1F5A43', '添加设备', '', 'data-go="#/add"')
       + menu('bell', '#FBEBD3', '#C2781A', '消息通知', st.notify ? '已开启' : '已关闭', 'data-act="toggle-setting" data-key="notify"')
@@ -482,7 +482,8 @@
       + '<div class="add-hero"><div class="radar-ic">' + ic('link') + '</div><div><b>通过生态账号接入真机</b><span>实时模式不提供虚拟配网。请先在官方 App 里把设备连上 Wi-Fi，再绑定对应生态账号，设备会由家庭中枢同步到这里。</span></div></div>'
       + '<div class="add-sec">支持的生态平台<small>真实账号 · 当前已同步 ' + ((QJ.store.devices || []).length) + ' 台设备</small></div>'
       + '<div class="card list">' + rows + '</div>'
-      + '<div class="add-note">' + ic('info-circle') + '<span>目前真机接入只支持小米米家、格力+、美的美居；其他生态暂未实现真实适配器，不会显示在这里。</span></div>';
+      + (QJ.platformLive ? QJ.platformLive.diySectionHtml() : '')
+      + '<div class="add-note">' + ic('info-circle') + '<span>生态账号接入目前支持小米米家、格力+、美的美居；ESP32 / ESP8266 自研固件设备走局域网 HTTP 协议直接配对，不经过云平台。</span></div>';
   }
   QJV.add = function () { return addLive(); };
 })();

@@ -1080,3 +1080,73 @@ img.lcam-video { object-fit: cover; opacity: .55; }
 /* 统一品牌标记（侧栏 / 首次配置 / 飞牛应用图标同款小屋） */
 .brand-mark { display: inline-grid; place-items: center; flex: none; background: var(--pine); color: #FFF9EC; overflow: hidden; }
 .brand-mark svg { width: 68%; height: 68%; display: block; }
+
+/* ================================================================ 自研设备（ESP32 / ESP8266）与能源模块（platform-live.js） */
+.pl-card { padding: 14px 16px; }
+.pl-intro { display: flex; gap: 10px; align-items: flex-start; font-size: 13px; line-height: 1.6; color: var(--muted); }
+.pl-intro .ic { flex: 0 0 auto; width: 18px; height: 18px; color: var(--pine); margin-top: 1px; }
+.pl-intro code, .pl-hint code, .add-note code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; background: var(--surface-2); border-radius: 6px; padding: 1px 5px; color: var(--ink); }
+.pl-form { margin-top: 10px; }
+.pl-field { margin-top: 12px; }
+.pl-field label em { font-style: normal; font-weight: 500; color: var(--muted); margin-left: 6px; }
+.pl-field textarea { width: 100%; min-height: 112px; border-radius: 16px; border: 1.5px solid var(--line-2); background: var(--surface-2); padding: 12px 14px; font-size: 13px; line-height: 1.55; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--ink); outline: none; resize: vertical; }
+.pl-field textarea:focus { border-color: var(--pine); background: var(--surface); }
+.pl-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.pl-acts { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 14px; }
+.pl-btn { flex: 1 1 auto; }
+.pl-mini { height: 38px; padding: 0 12px; font-size: 13px; border-radius: 12px; }
+.pl-msg { display: flex; gap: 8px; align-items: flex-start; margin-top: 12px; padding: 10px 12px; border-radius: 12px; font-size: 13px; line-height: 1.5; background: #E3F4E9; color: #1F5A43; }
+.pl-msg.warn { background: #FBE9E4; color: #9A3B2E; }
+.pl-msg .ic { flex: 0 0 auto; width: 16px; height: 16px; margin-top: 2px; }
+.pl-hint { display: flex; gap: 8px; align-items: flex-start; margin-top: 12px; font-size: 12px; line-height: 1.55; color: var(--muted); }
+.pl-hint .ic { flex: 0 0 auto; width: 15px; height: 15px; margin-top: 2px; }
+.pl-state { display: flex; gap: 8px; align-items: center; justify-content: center; flex-wrap: wrap; text-align: center; padding: 16px 14px; border-radius: 16px; background: var(--surface-2); color: var(--muted); font-size: 13px; line-height: 1.6; }
+.pl-state.warn { background: #FBE9E4; color: #9A3B2E; }
+.pl-state .ic { width: 18px; height: 18px; }
+.pl-list { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
+.pl-row { border: 1.5px solid var(--line-2); border-radius: 16px; padding: 12px 14px; background: var(--surface); }
+.pl-row-top { display: flex; gap: 10px; align-items: center; }
+.pl-row-meta { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 8px; font-size: 12px; color: var(--muted); }
+.pl-row-meta span { display: inline-flex; align-items: center; gap: 4px; }
+.pl-row-meta .ic { width: 13px; height: 13px; }
+.pl-row-err { display: flex; gap: 6px; align-items: flex-start; margin-top: 8px; font-size: 12px; line-height: 1.5; color: #9A3B2E; }
+.pl-row-err .ic { flex: 0 0 auto; width: 14px; height: 14px; margin-top: 1px; }
+.pl-row-acts { display: flex; gap: 8px; margin-top: 10px; }
+.pl-mini .ic { width: 15px; height: 15px; }
+.pl-mini .spin, .pl-btn .spin { animation: spin .9s linear infinite; }
+.pl-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.pl-stat { display: flex; gap: 10px; align-items: center; padding: 12px; border-radius: 16px; background: var(--surface); border: 1.5px solid var(--line-2); }
+.pl-stat-main { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.pl-stat-main span { font-size: 11px; font-weight: 600; color: var(--muted); }
+.pl-stat-main b { font-size: 19px; font-weight: 800; color: var(--ink); letter-spacing: -.2px; white-space: nowrap; }
+.pl-stat-main b em { font-style: normal; font-size: 11px; font-weight: 600; color: var(--muted); margin-left: 2px; }
+.pl-stat-main small { font-size: 11px; color: var(--muted); line-height: 1.4; }
+.pl-range { display: flex; gap: 6px; align-items: center; margin-top: 10px; font-size: 12px; color: var(--muted); line-height: 1.5; }
+.pl-range .ic { flex: 0 0 auto; width: 14px; height: 14px; }
+.pl-seg { margin-left: auto; }
+.pl-chart-card { padding: 12px 12px 8px; }
+.pl-chart { width: 100%; }
+.pl-svg { width: 100%; height: auto; display: block; }
+.pl-axis { stroke: var(--line-2); stroke-width: 1; }
+.pl-bar { fill: #E2A24A; opacity: .9; }
+.pl-line { fill: none; stroke: #2E6FD9; stroke-width: 1.6; stroke-linejoin: round; stroke-linecap: round; }
+.pl-dot { fill: #2E6FD9; }
+.pl-tick { font-size: 8px; fill: var(--muted); font-family: inherit; }
+.pl-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 6px; font-size: 11px; color: var(--muted); }
+.pl-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.pl-lg-bar { display: inline-block; width: 9px; height: 9px; border-radius: 3px; background: #E2A24A; }
+.pl-lg-line { display: inline-block; width: 12px; height: 2px; border-radius: 1px; background: #2E6FD9; }
+.pl-buckets { margin-top: 8px; border-top: 1px solid var(--line-2); }
+.pl-brow { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; padding: 7px 2px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--line-2); }
+.pl-brow:last-child { border-bottom: 0; }
+.pl-brow b { color: var(--ink); font-weight: 700; min-width: 62px; }
+.pl-file { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; font-size: 12px; color: var(--muted); }
+.pl-file label.btn { cursor: pointer; }
+.pl-empty { margin-bottom: 4px; }
+.pl-sources { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
+.pl-src { padding: 10px 12px; border-radius: 14px; background: var(--surface-2); border: 1.5px solid var(--line-2); display: flex; flex-direction: column; gap: 2px; }
+.pl-src b { font-size: 12px; font-weight: 700; color: var(--ink); }
+.pl-src span { font-size: 12px; line-height: 1.55; color: var(--muted); }
+.pl-src.off { opacity: .78; }
+.pl-src.on { border-color: #BFDCCB; background: #F1F8F3; }
+@media (max-width: 359px) { .pl-stats { grid-template-columns: 1fr; } .pl-grid2 { grid-template-columns: 1fr; } }

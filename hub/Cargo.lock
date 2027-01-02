@@ -497,6 +497,8 @@ dependencies = [
  "axum",
  "dwell-camera",
  "dwell-core",
+ "dwell-diy",
+ "dwell-energy",
  "futures-util",
  "http-body-util",
  "serde",
@@ -539,6 +541,31 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-util",
+]
+
+[[package]]
+name = "dwell-diy"
+version = "2027.102.2"
+dependencies = [
+ "async-trait",
+ "axum",
+ "dwell-core",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
+name = "dwell-energy"
+version = "2027.102.2"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]
@@ -655,6 +682,8 @@ dependencies = [
  "dwell-api",
  "dwell-camera",
  "dwell-core",
+ "dwell-diy",
+ "dwell-energy",
  "dwell-gree",
  "dwell-midea",
  "dwell-sim",

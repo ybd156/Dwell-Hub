@@ -27,6 +27,8 @@ dwell-gree = { path = "../dwell-gree" }
 dwell-sim = { path = "../dwell-sim" }
 dwell-account = { path = "../dwell-account" }
 dwell-camera = { path = "../dwell-camera" }
+dwell-diy = { path = "../dwell-diy" }
+dwell-energy = { path = "../dwell-energy" }
 hex = "0.4.3"
 uuid.workspace = true
 reqwest.workspace = true

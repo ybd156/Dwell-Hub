@@ -462,11 +462,23 @@ async fn run_real(args: &Args) -> anyhow::Result<()> {
         update_source,
     );
 
+    // ESP32 / ESP8266 自研设备：从 settings 读取已配对配置、从 vault 读取 token，挂到 Eco::Esp32 路由。
+    let diy_adapter = Arc::new(dwell_diy::DiyAdapter::new());
+    let paired_diy = Hub::load_diy_devices(&store);
+    let paired_diy_count = paired_diy.len();
+    for (cfg, token) in paired_diy {
+        diy_adapter.set_device(cfg, token);
+    }
+    if paired_diy_count > 0 {
+        info!(devices = paired_diy_count, "已加载已配对的自研设备（ESP32 / ESP8266）");
+    }
+
     let hub = Arc::new(
         Hub::new(registry, adapters, Some(store.clone()))
             .with_cameras(cameras)
             .with_update(updater.clone())
-            .with_data_dir(data_dir.clone()),
+            .with_data_dir(data_dir.clone())
+            .with_diy(diy_adapter),
     );
     let preloaded = hub.preload_from_store();
     info!(devices = preloaded, "已从本地存储预载设备影子");
