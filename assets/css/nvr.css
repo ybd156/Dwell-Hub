@@ -159,3 +159,6 @@
 
 /* NVR 页面在设备路由中占满内容区宽度 */
 .route-device.type-nvr .page{max-width:1400px;display:block}
+
+/* 独立 NVR 路由占满内容区 */
+.route-nvr .page{max-width:1400px;display:block}

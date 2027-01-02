@@ -4,7 +4,7 @@
 
 更新记录按天汇总：每天只在顶部保留一节 `## [当日最新版本号] - 日期`，当天后续更新在同一节里追加编号条目并更新标题版本号，不再一天堆多条版本记录。`scripts/release.sh` 会校验该小节存在，把它作为 GitHub Release 的版本说明并上传更新包与 SHA-256；应用内「系统更新」页展示同一份记录。
 
-## [2027.102.5] - 2027-01-02
+## [2027.102.6] - 2027-01-02
 1. **跨局域网远程访问（自托管反向中继）**：新增可部署在公网 VPS 的轻量 relay crate `dwell-relay`（`hub/crates/dwell-relay`，axum + tokio）与中枢侧出站客户端 `dwelld::relay_client`。家庭中枢无需公网 IP：主动出站长轮询 `GET /relay/{hub_id}/poll` 取外部请求，转发到本机 `http://127.0.0.1:{api_port}` 后 `POST /relay/{hub_id}/respond/{req_id}` 回传；`POST /relay/{hub_id}/heartbeat` 上报在线/版本/延迟，`GET /relay/{hub_id}/status` 查询在线状态；外部访问走 `/{hub_id}/...`（30s 超时返回 504，中枢离线返回 502，请求体上限 2 MiB）。token 用常量时间比较，支持 `?token=` / `X-Relay-Token` / `Authorization: Bearer`；relay 只做转发不存储业务数据。当前只转发 REST，**WebSocket 暂不转发**（relay 对 Upgrade 请求返回 426），前端经 relay 访问时自动降级为每 3 秒 REST 轮询（状态栏提示「远程中继」，设备控制与刷新可用，状态同步有数秒延迟）。
 2. **远程访问配置与状态接口**：新增 `GET/PUT /api/v1/remote-access`。GET 返回 `enabled/configured/relay_url/hub_id/connected/last_heartbeat/last_error/remote_base_url/token_set/version/latency_ms/requests_forwarded/websocket_forwarding`，**绝不回显 token 明文**；PUT 保存配置并热启动/停止出站长轮询（`token` 留空保留原值，`clear_token:true` 清除）。配置持久化到 SQLite settings `remote_access.config`，也支持 hub.json 的 `remote_access: { enabled, relay_url, hub_id, token }` 段与环境变量 `DWELL_RELAY_URL` / `DWELL_RELAY_TOKEN` / `DWELL_RELAY_HUB_ID` / `DWELL_RELAY_ENABLED`（优先级 store < hub.json < 环境变量）。
 3. **前端「我的 → 远程访问」**：新增 `assets/js/remote-live.js`，说明自托管 relay 部署方式，填写 relay_url / hub_id / token 并保存，实时展示连接状态、最近心跳、延迟、已转发请求数与远程访问地址（可复制）；未配置/未启用/未连接均为真实空态，不写死示例地址或假数据；`bridge.js` 新增 `remoteAccessGet/remoteAccessPut` 并识别 `/{hub_id}/` 远程前缀。
@@ -16,6 +16,8 @@
 6. **24 小时录像时间轴**：按摄像头分泳道展示当天录像片段，色块定位、点击回放，当前时间游标，事件标记叠加；回放支持跨 60 秒分段自动衔接、下载片段，可按日期与摄像头筛选。
 7. **事件中心升级**：按全部 / 移动 / 未读筛选，已读状态本地保存，事件卡片含快照、摄像头、时间、时长与关联录像片段，点击直接跳到对应时间轴回放。
 8. **NVR 设置页与摄像头设置 API**：新增 `PATCH /api/v1/cameras/{id}/settings`，可不重传密码调整录像计划（关闭/全天/仅移动）、保留天数、单摄像头最大占用与 ONVIF 码流（主/子/自动/指定 token），持久化到摄像头配置并立即生效；设置页同时展示协议（ONVIF / RTSP / GB28181）、编码（H.264 / H.265，H.265 浏览器预览需 ffmpeg 转码）、存储与音频对讲（RTSP PCMU）能力矩阵。
+
+9. **修复 NVR 无入口**：NVR 改为独立路由 `#/nvr`，在「我的」菜单新增「NVR 录像中心」，并在「安防」页始终显示 NVR 入口卡片；不再依赖不存在的 `nvr-home` 虚拟设备。
 
 ## [2027.102.3] - 2027-01-02
 1. **新增 ESP32 / ESP8266 自研设备接入**：新 crate `dwell-diy` 按统一 JSON 协议（`GET /api/dwell/v1/state`、`POST /api/dwell/v1/command`）实现适配器，支持配对 token、能力声明、HTTP 轮询状态 upsert 到 Registry 与命令下发；新增 REST `/api/v1/diy/devices`（列表、配对添加、删除、`/{id}/test` 探测），配置持久化到 settings `diy.devices`，dwelld 启动时自动加载挂载。前端「添加设备」新增「ESP32 / ESP8266 自研设备」入口与配对表单。MQTT 仅保留配置字段，未用真实硬件验证。

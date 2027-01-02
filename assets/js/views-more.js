@@ -191,12 +191,14 @@
     if (nvr) {
       var pct = Math.round(nvr.storageUsed / nvr.storageTotal * 100);
       html += '<button class="nvr-card" data-go="#/device/' + nvr.id + '"><div class="icon-tile" style="--tb:#E0F2EF;--tc:#0E7C72">' + ic('server-2') + '</div><div class="nvr-card-main"><div class="nvr-card-title">' + esc(nvr.name) + ' · 录像存储</div><div class="nvr-card-sub">' + nvr.used + '/' + nvr.channels + ' 路录像中 · 已用 ' + nvr.storageUsed + 'TB / ' + nvr.storageTotal + 'TB</div><div class="nvr-bar" style="margin-top:8px"><i style="width:' + pct + '%"></i></div></div>' + ic('chevron-right', 'chev') + '</button>';
+    } else if (isLive) {
+      html += '<button class="nvr-card" data-go="#/nvr"><div class="icon-tile" style="--tb:#E0F2EF;--tc:#0E7C72">' + ic('server-2') + '</div><div class="nvr-card-main"><div class="nvr-card-title">NVR 录像中心</div><div class="nvr-card-sub">实时监看 · 24 小时时间轴回放 · 事件与录像设置</div></div>' + ic('chevron-right', 'chev') + '</button>';
     }
     html += '<div class="sec-head sh-sens"><h2 class="sec-title">传感器</h2><span class="sec-note">' + sensorsOnline + ' 台在线</span></div>'
       + '<div class="card list sens-list">' + sensors.map(_.deviceRow).join('') + '</div>'
       + '<div class="sec-head sh-events"><h2 class="sec-title">最近事件</h2><button class="sec-more" data-go="#/messages">全部 ' + ic('chevron-right') + '</button></div>'
       + '<div class="msg-list">' + (events.length ? events.map(messageRow).join('') : '<div class="empty">' + ic('bell') + '<b>暂时没有事件</b><span>传感器告警与安防事件会显示在这里</span></div>') + '</div>'
-      + (isLive ? '<div class="tip-card">' + ic('info-circle') + '<span>安防模式由家庭中枢保存并在本地执行：布防期间门磁打开会生成告警消息，切换模式也会留下记录。摄像头已支持 ONVIF / RTSP / GB/T 28181 实时预览，NVR 录像回放尚未接入。</span></div>' : '');
+      + (isLive ? '<div class="tip-card">' + ic('info-circle') + '<span>安防模式由家庭中枢保存并在本地执行：布防期间门磁打开会生成告警消息，切换模式也会留下记录。摄像头已支持 ONVIF / RTSP / GB/T 28181 实时预览，NVR 已支持实时监看、24 小时时间轴回放、事件中心与录像设置。</span></div>' : '');
     return html;
   };
 
@@ -248,6 +250,7 @@
       + menu('link', '#E4EEFC', '#2E6FD9', '生态接入', ecoN + ' 个已连接', 'data-go="#/ecosystems"')
       + menu('key', '#E4EEFC', '#2E6FD9', '账号绑定', ((QJ.live && QJ.live.accounts && QJ.live.accounts.length) || 0) + ' 个已绑定', 'data-go="#/accounts"')
       + menu('bolt', '#FBEBD3', '#C2781A', '能源与用电', (QJ.platformLive && QJ.platformLive.energyHasData()) ? (QJ.platformLive.energyReadings() + ' 条读数') : '手工导入', 'data-go="#/energy"')
+      + menu('server-2', '#E0F2EF', '#0E7C72', 'NVR 录像中心', '实时监看 · 回放', 'data-go="#/nvr"')
       + '</div><div class="menu menu-b">'
       + menu('plus', '#DDEBE2', '#1F5A43', '添加设备', '', 'data-go="#/add"')
       + menu('bell', '#FBEBD3', '#C2781A', '消息通知', st.notify ? '已开启' : '已关闭', 'data-act="toggle-setting" data-key="notify"')
