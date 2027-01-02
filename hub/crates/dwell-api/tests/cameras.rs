@@ -10,7 +10,7 @@ use axum::body::Body;
 use axum::http::StatusCode;
 use common::*;
 use dwell_api::{
-    CameraConfig, CameraError, CameraInfo, DiscoveredCamera, GbPlatformInfo, HubBackend,
+    CameraConfig, CameraError, CameraInfo, CameraProfileView, DiscoveredCamera, GbPlatformInfo, HubBackend,
     LiveMsg, LiveSubscription, PtzCommand, PtzPreset, RecordingSegment, TalkSession,
 };
 use dwell_core::model::{Ack, DeviceCommand};
@@ -75,6 +75,7 @@ impl HubBackend for CamBackend {
             return Err(CameraError::Connect("dial tcp: i/o timeout".into()));
         }
         self.added.lock().unwrap().push(cfg.clone());
+        let current_token = if cfg.profile_token.as_deref() == Some("main") { "p-main" } else { "p-sub" };
         let info = CameraInfo {
             id: cfg.id.clone(),
             name: cfg.name.clone(),
@@ -82,9 +83,50 @@ impl HubBackend for CamBackend {
             status: "online".into(),
             online: true,
             host: cfg.host.clone(),
+            port: cfg.port,
+            room_name: cfg.room_name.clone(),
+            profiles: vec![
+                CameraProfileView {
+                    token: "p-main".into(),
+                    name: "主码流".into(),
+                    encoding: "H.264".into(),
+                    width: 1920,
+                    height: 1080,
+                    resolution: Some("1920×1080".into()),
+                    fps: Some(25.0),
+                    bitrate_kbps: Some(4096),
+                    source_token: None,
+                    main: true,
+                    current: current_token == "p-main",
+                },
+                CameraProfileView {
+                    token: "p-sub".into(),
+                    name: "子码流".into(),
+                    encoding: "H.264".into(),
+                    width: 640,
+                    height: 360,
+                    resolution: Some("640×360".into()),
+                    fps: Some(15.0),
+                    bitrate_kbps: Some(512),
+                    source_token: None,
+                    main: false,
+                    current: current_token == "p-sub",
+                },
+            ],
+            profile_token: Some(current_token.into()),
+            record: cfg.record,
+            snapshot_url: cfg.snapshot_url.clone(),
+            rtsp_url: cfg.rtsp_url.clone(),
+            onvif_path: cfg.onvif_path.clone(),
             ..Default::default()
         };
-        self.cams.lock().unwrap().push(info.clone());
+        let mut cams = self.cams.lock().unwrap();
+        // 同一 id 视为更新：替换旧记录而不是追加
+        if let Some(pos) = cams.iter().position(|c| c.id == info.id) {
+            cams[pos] = info.clone();
+        } else {
+            cams.push(info.clone());
+        }
         Ok(info)
     }
 
@@ -625,4 +667,58 @@ async fn talk_on_camera_without_backchannel_is_unsupported() {
     }
     let _ = app;
     server.stop().await.expect("server stops");
+}
+
+#[tokio::test]
+async fn update_camera_via_post_exposes_profiles_and_config_view() {
+    let fake = CamBackend::new();
+    let app = app_with(fake.clone(), test_cfg());
+
+    let mut body: serde_json::Value = serde_json::from_str(&rtsp_body("cam-edit")).unwrap();
+    body["protocol"] = json!("onvif");
+    body["host"] = json!("192.0.2.64");
+    body["onvif_path"] = json!("/onvif/device_service");
+    body["profile_token"] = json!("main");
+    body["record"] = json!(true);
+    let (status, info) = call_json(&app, post_json("/api/v1/cameras", &body.to_string())).await;
+    assert_eq!(status, StatusCode::OK, "{info}");
+    assert_eq!(info["id"], "cam-edit");
+    let profiles = info["profiles"].as_array().unwrap();
+    assert_eq!(profiles.len(), 2);
+    assert_eq!(profiles[0]["token"], "p-main");
+    assert_eq!(profiles[0]["main"], true);
+    assert_eq!(profiles[0]["current"], true);
+    assert_eq!(profiles[0]["resolution"], "1920×1080");
+    assert_eq!(profiles[0]["fps"], 25.0);
+    assert_eq!(profiles[0]["bitrate_kbps"], 4096);
+    assert_eq!(profiles[1]["token"], "p-sub");
+    assert_eq!(profiles[1]["main"], false);
+    assert_eq!(profiles[1]["current"], false);
+    assert_eq!(info["profile_token"], "p-main");
+    assert_eq!(info["record"], true);
+    assert_eq!(info["onvif_path"], "/onvif/device_service");
+    assert_eq!(info["rtsp_url"], "rtsp://192.0.2.64:554/stream1");
+
+    // 复用 POST 更新已有摄像头：换子码流、改名、关闭录像
+    let mut edit = body.clone();
+    edit["name"] = json!("门口摄像头 2");
+    edit["profile_token"] = json!("p-sub");
+    edit["record"] = json!(false);
+    let (status, info2) = call_json(&app, post_json("/api/v1/cameras", &edit.to_string())).await;
+    assert_eq!(status, StatusCode::OK, "{info2}");
+    assert_eq!(info2["name"], "门口摄像头 2");
+    assert_eq!(info2["profile_token"], "p-sub");
+    assert_eq!(info2["profiles"][0]["current"], false);
+    assert_eq!(info2["profiles"][1]["current"], true);
+    assert_eq!(info2["record"], false);
+
+    let added = fake.added.lock().unwrap().clone();
+    assert_eq!(added.len(), 2, "更新复用同一 id 的 POST");
+    assert_eq!(added[1].id, "cam-edit");
+    assert_eq!(added[1].profile_token.as_deref(), Some("p-sub"));
+    assert_eq!(added[1].record, false);
+
+    let (_, list) = call_json(&app, get("/api/v1/cameras")).await;
+    assert_eq!(list.as_array().unwrap().len(), 1, "更新后列表中仍是同一台摄像头");
+    assert!(!list.to_string().contains("password"));
 }

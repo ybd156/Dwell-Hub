@@ -161,7 +161,7 @@ pub fn parse_response(data: &[u8], addr: SocketAddr) -> Option<DiscoveredDevice>
     parse_reply_body(&reply, device_id, &addr.ip().to_string())
 }
 
-fn local_ipv4() -> Option<Ipv4Addr> {
+fn default_local_ipv4() -> Option<Ipv4Addr> {
     let probe = UdpSocket::bind("0.0.0.0:0").ok()?;
     // UDP connect 不发送任何包，只用于让内核选出默认出口网卡的本地地址。
     probe.connect("8.8.8.8:80").ok()?;
@@ -171,41 +171,213 @@ fn local_ipv4() -> Option<Ipv4Addr> {
     }
 }
 
-fn broadcast_targets() -> Vec<Ipv4Addr> {
-    let mut out = vec![Ipv4Addr::BROADCAST];
-    if let Some(ip) = local_ipv4() {
-        if ip.is_private() && !ip.is_loopback() && !ip.is_link_local() {
-            let ip_u = u32::from(ip);
-            let mut from_route = false;
-            // 从内核路由表读取真实子网掩码（/20、/24 等不固定），计算定向广播地址。
-            if let Ok(routes) = std::fs::read_to_string("/proc/net/route") {
-                for line in routes.lines().skip(1) {
-                    let f: Vec<&str> = line.split_whitespace().collect();
-                    if f.len() < 8 || f[1] != "00000000" {
-                        continue;
-                    }
-                    let Ok(raw) = u32::from_str_radix(f[7], 16) else { continue };
-                    let mask = raw.swap_bytes();
-                    if mask == 0 {
-                        continue;
-                    }
-                    let subnet = Ipv4Addr::from((ip_u & mask) | !mask);
-                    if subnet != ip && subnet != Ipv4Addr::BROADCAST && !out.contains(&subnet) {
-                        out.push(subnet);
-                        from_route = true;
-                    }
+fn prefix_mask(prefix: u8) -> u32 {
+    if prefix == 0 {
+        0
+    } else {
+        u32::MAX << (32 - prefix)
+    }
+}
+
+/// 本机所有非回环/非链路本地 IPv4 地址（Linux 读 `/proc/net/fib_trie`，失败时用默认出口地址兜底）。
+fn local_ipv4_addrs() -> Vec<Ipv4Addr> {
+    let mut out: Vec<Ipv4Addr> = Vec::new();
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(text) = std::fs::read_to_string("/proc/net/fib_trie") {
+            let lines: Vec<&str> = text.lines().collect();
+            for (idx, line) in lines.iter().enumerate() {
+                let t = line.trim();
+                let cand = if let Some(rest) = t.strip_prefix("|-- ") {
+                    rest
+                } else if let Some(rest) = t.strip_prefix("+-- ") {
+                    rest
+                } else {
+                    continue;
+                };
+                let Ok(ip) = cand.trim().parse::<Ipv4Addr>() else { continue };
+                let is_local = lines
+                    .get(idx + 1)
+                    .map(|next| next.contains("/32 host LOCAL"))
+                    .unwrap_or(false);
+                if is_local
+                    && !ip.is_loopback()
+                    && !ip.is_link_local()
+                    && !ip.is_unspecified()
+                    && !ip.is_broadcast()
+                    && !out.contains(&ip)
+                {
+                    out.push(ip);
                 }
             }
-            if !from_route {
-                let [a, b, c, _] = ip.octets();
-                let subnet = Ipv4Addr::new(a, b, c, 255);
-                if subnet != Ipv4Addr::BROADCAST {
-                    out.push(subnet);
+        }
+    }
+    if out.is_empty() {
+        if let Some(ip) = default_local_ipv4() {
+            if !ip.is_loopback() && !ip.is_unspecified() {
+                out.push(ip);
+            }
+        }
+    }
+    out
+}
+
+/// 内核路由表中直连的 IPv4 子网广播地址（按真实掩码计算，适配 /20、/24 等）。
+fn route_broadcasts() -> Vec<Ipv4Addr> {
+    let mut out: Vec<Ipv4Addr> = Vec::new();
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(routes) = std::fs::read_to_string("/proc/net/route") {
+            for line in routes.lines().skip(1) {
+                let f: Vec<&str> = line.split_whitespace().collect();
+                if f.len() < 8 || f[2] != "00000000" {
+                    continue;
+                }
+                let flags = u32::from_str_radix(f[3], 16).unwrap_or(0);
+                if flags & 0x1 == 0 {
+                    continue;
+                }
+                let Ok(dest_raw) = u32::from_str_radix(f[1], 16) else { continue };
+                let Ok(raw) = u32::from_str_radix(f[7], 16) else { continue };
+                let mask = raw.swap_bytes();
+                if mask == 0 {
+                    continue;
+                }
+                let network = dest_raw.swap_bytes() & mask;
+                let net_ip = Ipv4Addr::from(network);
+                if net_ip.is_loopback()
+                    || net_ip.is_link_local()
+                    || net_ip.is_multicast()
+                    || net_ip.is_broadcast()
+                {
+                    continue;
+                }
+                let broadcast = Ipv4Addr::from(network | !mask);
+                if broadcast != Ipv4Addr::BROADCAST && !out.contains(&broadcast) {
+                    out.push(broadcast);
                 }
             }
         }
     }
     out
+}
+
+/// 本机各网卡所在 `/24` 网段的定向广播地址（`x.x.x.255`）以及真实直连子网广播地址，另含 `255.255.255.255`。
+pub fn local_broadcast_targets() -> Vec<Ipv4Addr> {
+    let mut out = vec![Ipv4Addr::BROADCAST];
+    for ip in local_ipv4_addrs() {
+        let [a, b, c, _] = ip.octets();
+        let subnet = Ipv4Addr::new(a, b, c, 255);
+        if subnet != Ipv4Addr::BROADCAST && !out.contains(&subnet) {
+            out.push(subnet);
+        }
+    }
+    for broadcast in route_broadcasts() {
+        if !out.contains(&broadcast) {
+            out.push(broadcast);
+        }
+    }
+    out
+}
+
+/// 自动发现目标：定向广播 + 本机各 `/24` 网段内的单播主机地址（跳过本机）。
+pub fn local_scan_targets() -> Vec<Ipv4Addr> {
+    let mut out = local_broadcast_targets();
+    for ip in local_ipv4_addrs() {
+        let [a, b, c, d] = ip.octets();
+        for h in 1..=254u8 {
+            if h == d {
+                continue;
+            }
+            let target = Ipv4Addr::new(a, b, c, h);
+            if !out.contains(&target) {
+                out.push(target);
+            }
+        }
+    }
+    out
+}
+
+fn parse_cidr_targets(part: &str) -> std::io::Result<Vec<Ipv4Addr>> {
+    let invalid = |msg: String| std::io::Error::new(std::io::ErrorKind::InvalidInput, msg);
+    let Some((addr_s, prefix_s)) = part.split_once('/') else {
+        return Err(invalid(format!(
+            "invalid CIDR scan target `{part}` (expected `a.b.c.d/prefix`)"
+        )));
+    };
+    let ip: Ipv4Addr = addr_s.trim().parse().map_err(|_| {
+        invalid(format!(
+            "invalid scan target `{part}` (expected IPv4 `ip` or CIDR `a.b.c.d/prefix`)"
+        ))
+    })?;
+    let prefix: u8 = prefix_s
+        .trim()
+        .parse()
+        .map_err(|_| invalid(format!("invalid CIDR prefix in scan target `{part}`")))?;
+    if prefix > 32 {
+        return Err(invalid(format!(
+            "invalid CIDR prefix /{prefix} in scan target `{part}` (must be 0..=32)"
+        )));
+    }
+    let mask = prefix_mask(prefix);
+    let network = u32::from(ip) & mask;
+    let broadcast = network | !mask;
+    let mut out: Vec<Ipv4Addr> = Vec::new();
+    if prefix == 32 {
+        out.push(Ipv4Addr::from(network));
+        return Ok(out);
+    }
+    let host_count: u64 = if prefix >= 31 {
+        2
+    } else {
+        (1u64 << (32 - prefix)) - 2
+    };
+    if host_count > 1024 {
+        return Err(invalid(format!(
+            "CIDR scan target `{part}` is too large (max /22, 1024 hosts)"
+        )));
+    }
+    if prefix <= 30 {
+        out.push(Ipv4Addr::from(broadcast));
+        for host in (network + 1)..broadcast {
+            out.push(Ipv4Addr::from(host));
+        }
+    } else {
+        for host in network..=broadcast {
+            out.push(Ipv4Addr::from(host));
+        }
+    }
+    Ok(out)
+}
+
+/// 解析用户传入的扫描目标：支持单 IP、CIDR（如 `192.168.1.0/24`），逗号分隔多个。
+///
+/// CIDR 会展开为“定向广播地址 + 网段内单播地址”；单网段最多 /22（1024 台主机）。
+pub fn expand_scan_targets(spec: &str) -> std::io::Result<Vec<Ipv4Addr>> {
+    let invalid = |msg: &str| std::io::Error::new(std::io::ErrorKind::InvalidInput, msg);
+    let mut out: Vec<Ipv4Addr> = Vec::new();
+    for part in spec.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        if part.contains('/') {
+            for ip in parse_cidr_targets(part)? {
+                if !out.contains(&ip) {
+                    out.push(ip);
+                }
+            }
+            continue;
+        }
+        let ip: Ipv4Addr = part.parse().map_err(|_| {
+            invalid(&format!(
+                "invalid scan target `{part}` (expected IPv4 `ip` or CIDR `a.b.c.d/prefix`, multiple targets separated by `,`)"
+            ))
+        })?;
+        if !out.contains(&ip) {
+            out.push(ip);
+        }
+    }
+    if out.is_empty() {
+        return Err(invalid("empty scan target list"));
+    }
+    Ok(out)
 }
 
 fn drain(sock: &UdpSocket, found: &mut Vec<DiscoveredDevice>, seen: &mut std::collections::HashSet<String>) {
@@ -225,8 +397,19 @@ fn drain(sock: &UdpSocket, found: &mut Vec<DiscoveredDevice>, seen: &mut std::co
     }
 }
 
-/// 在本机网卡上做广播扫描。
-fn discover_local(timeout: Duration) -> std::io::Result<Vec<DiscoveredDevice>> {
+/// 向给定目标地址发送美的发现报文（UDP 6445/20086）并收集应答。
+///
+/// 目标可为广播地址（含定向广播）或单播 IP；应答按 `device_id` 去重。
+pub fn discover_targets(
+    timeout: Duration,
+    targets: &[Ipv4Addr],
+) -> std::io::Result<Vec<DiscoveredDevice>> {
+    if targets.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "empty scan target list",
+        ));
+    }
     let send_sock = UdpSocket::bind("0.0.0.0:0")?;
     send_sock.set_broadcast(true)?;
     send_sock.set_nonblocking(true)?;
@@ -238,9 +421,9 @@ fn discover_local(timeout: Duration) -> std::io::Result<Vec<DiscoveredDevice>> {
             socks.push(s);
         }
     }
-    for target in broadcast_targets() {
+    for target in targets {
         for port in BROADCAST_PORTS {
-            let _ = socks[0].send_to(&BROADCAST_MSG, (target, port));
+            let _ = socks[0].send_to(&BROADCAST_MSG, (*target, port));
         }
     }
     let deadline = Instant::now() + timeout;
@@ -258,6 +441,11 @@ fn discover_local(timeout: Duration) -> std::io::Result<Vec<DiscoveredDevice>> {
     Ok(found)
 }
 
+/// 在本机网卡上做广播 + 定向广播 + `/24` 单播扫描。
+fn discover_local(timeout: Duration) -> std::io::Result<Vec<DiscoveredDevice>> {
+    discover_targets(timeout, &local_scan_targets())
+}
+
 fn is_wsl() -> bool {
     std::env::var_os("WSL_DISTRO_NAME").is_some()
         || std::fs::read_to_string("/proc/version")
@@ -268,8 +456,24 @@ fn is_wsl() -> bool {
 /// WSL 默认 NAT 网络收不到物理局域网的 UDP 广播；改由 Windows 宿主执行同一份广播探测并回传原始应答。
 /// 非 WSL 或找不到 `powershell.exe` 时返回错误，由调用方决定是否忽略。
 pub fn discover_via_windows_host(timeout: Duration) -> std::io::Result<Vec<DiscoveredDevice>> {
+    discover_via_windows_host_targets(timeout, &[])
+}
+
+/// 同 [`discover_via_windows_host`]，但额外向指定目标发送探测（用于显式网段/单 IP，经宿主网络栈发出）。
+pub fn discover_via_windows_host_targets(
+    timeout: Duration,
+    extra_targets: &[Ipv4Addr],
+) -> std::io::Result<Vec<DiscoveredDevice>> {
     let msg_hex = BROADCAST_MSG.iter().map(|b| format!("0x{b:02X}")).collect::<Vec<_>>().join(",");
     let timeout_ms = timeout.as_millis().max(500);
+    let extra_ps = format!(
+        "@({})",
+        extra_targets
+            .iter()
+            .map(|ip| format!("'{ip}'"))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
     let script = format!(
         "$ErrorActionPreference='Stop'\n\
          $msg=[byte[]]({msg_hex})\n\
@@ -284,6 +488,7 @@ pub fn discover_via_windows_host(timeout: Duration) -> std::io::Result<Vec<Disco
          if(-not $targets.Contains('255.255.255.255')){{$targets.Add('255.255.255.255')}}\n\
          foreach($t in $targets){{ foreach($port in @(6445,20086)){{ try {{ $ep=New-Object System.Net.IPEndPoint([System.Net.IPAddress]::Parse($t),[int]$port); [void]$u.Send($msg,$msg.Length,$ep) }} catch {{}} }} }}\n\
          foreach($a in Get-NetIPAddress -AddressFamily IPv4){{ if([int]$a.PrefixLength -ne 24){{continue}}; $ip=[System.Net.IPAddress]::Parse($a.IPAddress).GetAddressBytes(); if($ip[0] -eq 127 -or ($ip[0] -eq 169 -and $ip[1] -eq 254)){{continue}}; $net=\"$($ip[0]).$($ip[1]).$($ip[2]).\"; foreach($h in 1..254){{ if($h -eq [int]$ip[3]){{continue}}; $t=$net+$h; foreach($port in @(6445,20086)){{ try {{ $ep=New-Object System.Net.IPEndPoint([System.Net.IPAddress]::Parse($t),[int]$port); [void]$u.Send($msg,$msg.Length,$ep) }} catch {{}} }} }} }}\n\
+         foreach($t in {extra_ps}){{ foreach($port in @(6445,20086)){{ try {{ $ep=New-Object System.Net.IPEndPoint([System.Net.IPAddress]::Parse($t),[int]$port); [void]$u.Send($msg,$msg.Length,$ep) }} catch {{}} }} }}\n\
          $deadline=(Get-Date).AddMilliseconds({timeout_ms})\n\
          $remote=New-Object System.Net.IPEndPoint([System.Net.IPAddress]::Any,0)\n\
          while((Get-Date) -lt $deadline){{ try {{ $r=$u.Receive([ref]$remote); $hex=([BitConverter]::ToString($r)) -replace '-',''; Write-Output (\"FOUND|\" + $remote.Address.ToString() + \"|\" + $remote.Port + \"|\" + $hex) }} catch {{ Start-Sleep -Milliseconds 40 }} }}\n"
@@ -402,5 +607,81 @@ mod tests {
         let found = discover(Duration::from_secs(5)).unwrap();
         println!("{found:#?}");
         assert!(!found.is_empty(), "未发现美的设备");
+    }
+
+    #[test]
+    fn expand_scan_targets_handles_cidr_single_ip_and_errors() {
+        let cidr = expand_scan_targets("192.168.1.0/24").expect("valid /24");
+        assert_eq!(cidr.len(), 255, "/24 should expand to broadcast + 254 hosts");
+        assert!(cidr.contains(&Ipv4Addr::new(192, 168, 1, 255)));
+        assert!(cidr.contains(&Ipv4Addr::new(192, 168, 1, 1)));
+        assert!(cidr.contains(&Ipv4Addr::new(192, 168, 1, 254)));
+        assert!(!cidr.contains(&Ipv4Addr::new(192, 168, 1, 0)));
+
+        let single = expand_scan_targets("192.168.1.50").expect("single ip");
+        assert_eq!(single, vec![Ipv4Addr::new(192, 168, 1, 50)]);
+
+        let multi = expand_scan_targets("192.168.1.50, 10.0.0.0/32").expect("multi");
+        assert_eq!(multi.len(), 2);
+        assert!(multi.contains(&Ipv4Addr::new(10, 0, 0, 0)));
+
+        for bad in ["192.168.0.0/16", "192.168.1.0/33", "not-an-ip", " , "] {
+            let err = expand_scan_targets(bad).unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput, "input: {bad}");
+        }
+    }
+
+    #[test]
+    fn local_scan_targets_cover_broadcast_and_unicast() {
+        let broadcast = local_broadcast_targets();
+        assert!(broadcast.contains(&Ipv4Addr::BROADCAST));
+        for ip in local_ipv4_addrs() {
+            let o = ip.octets();
+            let directed = Ipv4Addr::new(o[0], o[1], o[2], 255);
+            assert!(broadcast.contains(&directed), "missing directed broadcast {directed}");
+        }
+        let targets = local_scan_targets();
+        for b in &broadcast {
+            assert!(targets.contains(b));
+        }
+        for ip in local_ipv4_addrs() {
+            let o = ip.octets();
+            let host = Ipv4Addr::new(o[0], o[1], o[2], 1);
+            assert!(targets.contains(&host), "missing unicast probe {host}");
+        }
+        let mut sorted = targets.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), targets.len());
+    }
+
+    #[test]
+    fn discover_targets_validates_and_finds_local_responder() {
+        let err = discover_targets(Duration::from_millis(50), &[]).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+
+        // 美的发现端口固定为 UDP 6445/20086；若本地 6445 被占用则跳过应答断言。
+        let Ok(responder) = UdpSocket::bind(("127.0.0.1", 6445)) else {
+            return;
+        };
+        responder
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let id = 151_732_605_197_068u64;
+        let handle = std::thread::spawn(move || {
+            let mut buf = [0u8; 128];
+            if let Ok((n, peer)) = responder.recv_from(&mut buf) {
+                assert_eq!(&buf[..n.min(2)], &[0x5a, 0x5a]);
+                let reply = build_reply(id, 6444, "net_ac_1234", false);
+                let _ = responder.send_to(&reply, peer);
+            }
+        });
+        let found = discover_targets(Duration::from_millis(600), &[Ipv4Addr::LOCALHOST])
+            .expect("discover_targets");
+        let _ = handle.join();
+        assert!(
+            found.iter().any(|d| d.device_id == id.to_string() && d.ip == "127.0.0.1" && d.port == 6444),
+            "expected local mock responder in {found:?}"
+        );
     }
 }

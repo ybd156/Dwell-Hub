@@ -13,7 +13,8 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, warn};
 
 use dwell_api::{
-    AccountBindingView, BindAccountRequest, BindAccountResult, CameraConfig, CameraError,
+    AccountBindingView, AccountDiscoverRequest, AccountDiscoverResult, BindAccountRequest,
+    BindAccountResult, CameraConfig, CameraError,
     CameraEvent, CameraEventKind, CameraInfo, DiscoveredCamera, GbPlatformInfo, HubBackend,
     LiveSubscription, OAuthCompleteRequest, OAuthStartRequest, OAuthStartView, PtzCommand,
     PtzPreset, RecordingSegment, TalkSession,
@@ -1449,6 +1450,14 @@ impl HubBackend for Hub {
             }
         }
         Ok(result)
+    }
+
+    async fn discover_account_devices(
+        &self,
+        eco: &str,
+        req: AccountDiscoverRequest,
+    ) -> Result<AccountDiscoverResult, AppError> {
+        crate::account::discover_account_devices(eco, req).await
     }
 
     async fn set_device_room(

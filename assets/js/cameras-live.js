@@ -30,7 +30,7 @@
   }
   function protoLabel(p) { return ({ onvif: 'ONVIF', rtsp: 'RTSP', gb28181: 'GB/T 28181' })[p] || String(p || ''); }
 
-  var S = { proto: 'onvif', found: null, discovering: false, gb: undefined, saving: false };
+  var S = { proto: 'onvif', found: null, discovering: false, gb: undefined, saving: false, editing: null, stream: 'auto' };
   // channel：当前选中的视频通道（多路 NVR / 国标多通道），null 表示用摄像头默认通道
   var player = { stop: null, camId: null, channel: null, talk: null };
 
@@ -98,6 +98,16 @@
     if (c.fps) rows.push(['帧率', esc(c.fps) + ' fps']);
     if (c.bitrate_kbps) rows.push(['码率', esc(c.bitrate_kbps) + ' kbps']);
     if (c.transcoding) rows.push(['实时转码', 'ffmpeg · H.265 → H.264']);
+    if (c.profiles && c.profiles.length) {
+      var curP = null;
+      for (var pi = 0; pi < c.profiles.length; pi++) if (c.profiles[pi].current) curP = c.profiles[pi];
+      if (!curP && c.profile_token) for (var pj = 0; pj < c.profiles.length; pj++) if (c.profiles[pj].token === c.profile_token) curP = c.profiles[pj];
+      if (curP) {
+        var pmeta = [curP.encoding, curP.resolution || ((curP.width && curP.height) ? curP.width + '×' + curP.height : ''), curP.fps ? curP.fps + ' fps' : '', curP.bitrate_kbps ? curP.bitrate_kbps + ' kbps' : ''].filter(Boolean).join(' · ');
+        rows.push(['当前码流', esc((curP.main ? '主码流' : '子码流') + (curP.name ? ' · ' + curP.name : '')) + (pmeta ? ' <small>' + esc(pmeta) + '</small>' : '')]);
+      }
+    }
+    if (c.record) rows.push(['自动录像', '已开启 · 分段保存到中枢本地磁盘']);
     if (c.channels && c.channels.length) {
       rows.push(['视频通道', c.channels.map(function (ch) {
         return esc(ch.name || ch.id) + ' <small>' + (ch.online === false ? '离线' : '在线') + '</small>';
@@ -131,6 +141,7 @@
       + (on ? '<span class="live-pill"><i></i>在线</span>' : '<span class="offline-tag">离线</span>') + '</div>'
       + '<div class="cam-actions lcam-acts">'
       + '<button class="cam-act" data-act="lcam-shot" data-id="' + esc(c.id) + '">' + ic('screenshot') + '抓图</button>'
+      + '<button class="cam-act" data-act="lcam-edit" data-id="' + esc(c.id) + '">' + ic('edit') + '编辑</button>'
       + (on ? '<button class="cam-act lcam-rec' + (c.recording ? ' on' : '') + '" data-act="lcam-rec" data-id="' + esc(c.id) + '">' + ic(c.recording ? 'player-stop' : 'player-record') + (c.recording ? '停止录像' : '开始录像') + '</button>' : '')
       + '<button class="cam-act" data-act="lcam-retry" data-id="' + esc(c.id) + '">' + ic('refresh') + '重连</button>'
       + '<button class="cam-act" data-act="lcam-refresh" data-id="' + esc(c.id) + '">' + ic('radar') + '重新探测</button>'
@@ -588,15 +599,34 @@
     if (e.target && e.target.closest && e.target.closest('[data-act="lcam-talk"]')) e.preventDefault();
   });
 
-  /* ================================================================ 添加摄像头表单 */
+  /* ================================================================ 摄像头表单（添加 / 编辑） */
+
+  var CAMERA_NAMES = ['门口摄像头', '客厅摄像头', '玄关摄像头', '阳台摄像头', '厨房摄像头', '餐厅摄像头', '卧室摄像头', '书房摄像头', '车库摄像头', '后院摄像头'];
+  var PROTOS = [
+    { id: 'onvif', name: 'ONVIF', desc: '局域网发现 · 云台 · 多码流', icon: 'radar' },
+    { id: 'rtsp', name: 'RTSP 直连', desc: '已知取流地址 · 通用兼容', icon: 'link' },
+    { id: 'gb28181', name: '国标 GB/T 28181', desc: 'SIP 注册 · 跨网段 / NVR', icon: 'server-2' }
+  ];
 
   function field(id, label, opts) {
     opts = opts || {};
-    return '<div class="field"><label for="' + id + '">' + label + '</label><input id="' + id + '" type="' + (opts.type || 'text') + '" autocomplete="off"'
+    return '<div class="field lcam-field" data-field="' + id + '"><label for="' + id + '">' + label + (opts.opt ? '<em class="lcam-opt">可选</em>' : '') + '</label>'
+      + '<input id="' + id + '" type="' + (opts.type || 'text') + '" autocomplete="off"'
       + (opts.maxlength ? ' maxlength="' + opts.maxlength + '"' : '')
       + (opts.inputmode ? ' inputmode="' + opts.inputmode + '"' : '')
       + (opts.value ? ' value="' + esc(opts.value) + '"' : '')
-      + (opts.placeholder ? ' placeholder="' + esc(opts.placeholder) + '"' : '') + '></div>';
+      + (opts.placeholder ? ' placeholder="' + esc(opts.placeholder) + '"' : '')
+      + (opts.aria ? ' aria-label="' + esc(opts.aria) + '"' : '') + '>'
+      + (opts.hint ? '<div class="lcam-fhint">' + opts.hint + '</div>' : '') + '</div>';
+  }
+
+  function secHead(no, title, sub) {
+    return '<div class="lcam-sec-h"><span class="lcam-sec-n">' + no + '</span><div><b>' + title + '</b>' + (sub ? '<small>' + sub + '</small>' : '') + '</div></div>';
+  }
+
+  function switchRow(id, label, desc, checked) {
+    return '<label class="lcam-switch-row" for="' + id + '"><span class="lcam-switch-tx"><b>' + label + '</b><small>' + desc + '</small></span>'
+      + '<span class="lcam-switch"><input id="' + id + '" type="checkbox"' + (checked ? ' checked' : '') + '><i></i></span></label>';
   }
 
   function gbHintHtml() {
@@ -611,10 +641,8 @@
       + '<br>请把摄像头的 SIP 服务器指向以上地址，设备编码填下方 20 位编码。';
   }
 
-  var CAMERA_NAMES = ['门口摄像头', '客厅摄像头', '玄关摄像头', '阳台摄像头', '厨房摄像头', '餐厅摄像头', '卧室摄像头', '书房摄像头', '车库摄像头', '后院摄像头'];
-
   function nameField() {
-    return '<div class="field"><label for="lcam-name">名称</label><select id="lcam-name">'
+    return '<div class="field lcam-field" data-field="lcam-name"><label for="lcam-name">名称</label><select id="lcam-name">'
       + '<option value="">请选择摄像头名称…</option>'
       + CAMERA_NAMES.map(function (n) { return '<option value="' + esc(n) + '">' + esc(n) + '</option>'; }).join('')
       + '<option value="__custom">自定义名称…</option></select>'
@@ -623,7 +651,7 @@
 
   function roomField() {
     var list = typeof QJ.roomChoices === 'function' ? QJ.roomChoices() : (QJ.ROOMS || []);
-    return '<div class="field"><label for="lcam-room">所属房间（可选）</label><select id="lcam-room">'
+    return '<div class="field lcam-field" data-field="lcam-room"><label for="lcam-room">所属房间<em class="lcam-opt">可选</em></label><select id="lcam-room">'
       + '<option value="">不指定（未分配房间）</option>'
       + list.filter(function (r) { return r && r.name && r.name !== '未分配房间'; }).map(function (r) { return '<option value="' + esc(r.name) + '">' + esc(r.name) + '</option>'; }).join('')
       + '<option value="__custom">自定义房间…</option></select>'
@@ -636,47 +664,117 @@
     return v;
   }
 
+  function protoCards() {
+    var p = S.proto;
+    return '<div class="lcam-protos" role="radiogroup" aria-label="接入协议">' + PROTOS.map(function (x) {
+      var on = p === x.id;
+      return '<button type="button" class="lcam-proto-card' + (on ? ' active' : '') + '" role="radio" aria-checked="' + (on ? 'true' : 'false') + '" data-act="lcam-proto" data-proto="' + x.id + '">'
+        + '<span class="lcam-proto-ic">' + ic(x.icon) + '</span>'
+        + '<span class="lcam-proto-tx"><b>' + x.name + '</b><small>' + x.desc + '</small></span>'
+        + '<span class="lcam-proto-ck">' + ic(on ? 'circle-check' : 'chevron-right') + '</span></button>';
+    }).join('') + '</div>';
+  }
+
+  // 码流选择：自动（最低分辨率 H.264）/ 主码流 / 子码流；编辑已有摄像头时列出设备返回的 ONVIF profiles
+  function streamOptions() {
+    var c = S.editing;
+    var profiles = (c && c.profiles) || [];
+    var opts = [{ v: 'auto', t: '自动（最低分辨率 H.264）', d: '推荐：由中枢挑选分辨率最低的 H.264 码流，延迟低、省带宽' }];
+    if (profiles.length) {
+      profiles.forEach(function (pr) {
+        var meta = [pr.encoding, pr.resolution || ((pr.width && pr.height) ? pr.width + '×' + pr.height : ''), pr.fps ? pr.fps + ' fps' : '', pr.bitrate_kbps ? pr.bitrate_kbps + ' kbps' : ''].filter(Boolean).join(' · ');
+        opts.push({ v: pr.token, t: (pr.main ? '主码流' : '子码流') + (pr.name ? ' · ' + pr.name : ''), d: meta || pr.token, badge: pr.current ? '当前使用' : '' });
+      });
+      var tok = c && c.profile_token;
+      if (tok && !opts.some(function (o) { return o.v === tok; })) opts.push({ v: tok, t: '保持当前码流', d: tok, badge: '当前配置' });
+    } else {
+      opts.push({ v: 'main', t: '主码流', d: '分辨率最高的 H.264 码流，画面最清晰、占用带宽更大' });
+      opts.push({ v: 'sub', t: '子码流', d: '分辨率较低的 H.264 码流，更流畅、省带宽' });
+    }
+    var cur = S.stream || 'auto';
+    if (!opts.some(function (o) { return o.v === cur; })) cur = 'auto';
+    return opts.map(function (o) {
+      var on = o.v === cur;
+      return '<label class="lcam-stream-opt' + (on ? ' active' : '') + '"><input type="radio" name="lcam-stream" value="' + esc(o.v) + '"' + (on ? ' checked' : '') + '>'
+        + '<span class="lcam-stream-radio"></span><span class="lcam-stream-tx"><b>' + esc(o.t) + (o.badge ? '<em class="lcam-badge">' + o.badge + '</em>' : '') + '</b><small>' + esc(o.d) + '</small></span></label>';
+    }).join('');
+  }
+
   function foundHtml() {
-    if (S.discovering) return '<div class="lcam-found"><div class="lcam-found-t">正在搜索局域网 ONVIF 设备…</div></div>';
+    if (S.discovering) {
+      return '<div class="lcam-found is-loading"><div class="lcam-found-h"><span class="lcam-spin dark"></span><b>正在搜索局域网 ONVIF 设备…</b></div><div class="lcam-found-skel"></div><div class="lcam-found-skel"></div></div>';
+    }
     if (!S.found) return '';
-    if (!S.found.length) return '<div class="lcam-found"><div class="lcam-found-t">没有发现设备：请确认摄像头与中枢在同一网段，且已开启 ONVIF。</div></div>';
-    return '<div class="lcam-found"><div class="lcam-found-t">发现 ' + S.found.length + ' 台设备</div>'
+    if (!S.found.length) {
+      return '<div class="lcam-found is-empty"><div class="lcam-found-h">' + ic('radar') + '<b>没有发现设备</b></div>'
+        + '<p>请确认摄像头与中枢在同一网段、已开启 ONVIF，或手动填写主机地址与端口后保存。</p></div>';
+    }
+    return '<div class="lcam-found"><div class="lcam-found-h">' + ic('circle-check') + '<b>发现 ' + S.found.length + ' 台设备</b><small>点击整行填入</small></div>'
       + S.found.map(function (d) {
-        return '<div class="lcam-found-row"><div><b class="num">' + esc(d.ip) + '</b><span>' + esc(d.xaddr || '') + '</span></div>'
-          + '<button class="btn soft lcam-pick" data-act="lcam-pick" data-ip="' + esc(d.ip) + '">填入</button></div>';
+        var meta = [d.xaddr, d.types].filter(Boolean).join(' · ');
+        return '<button type="button" class="lcam-found-item" data-act="lcam-pick" data-ip="' + esc(d.ip) + '" data-xaddr="' + esc(d.xaddr || '') + '">'
+          + '<span class="lcam-found-ic">' + ic('device-cctv') + '</span>'
+          + '<span class="lcam-found-tx"><b class="num">' + esc(d.ip) + '</b><small>' + esc(meta || 'ONVIF 设备') + '</small></span>'
+          + '<span class="lcam-found-go">填入' + ic('chevron-right') + '</span></button>';
       }).join('') + '</div>';
   }
 
+  function advHtml(inner, title, sub) {
+    return '<details class="lcam-adv"><summary><span class="lcam-adv-ic">' + ic('adjustments') + '</span><span class="lcam-adv-tx"><b>' + title + '</b><small>' + sub + '</small></span>' + ic('chevron-down', 'lcam-adv-chev') + '</summary>'
+      + '<div class="lcam-adv-body">' + inner + '</div></details>';
+  }
+
+  function recordRow() {
+    return switchRow('lcam-record', '接入后自动录像', '实时流同时分段保存到中枢本地磁盘（约 60 秒一段，fMP4）', !!(S.editing && S.editing.record));
+  }
+
   function addSheet() {
-    var p = S.proto;
-    var html = '<h3>添加摄像头</h3><p class="sheet-sub">支持 ONVIF（局域网发现 / 云台）、RTSP 直连、GB/T 28181 国标。配置保存在家庭中枢本地。</p>'
-      + '<div class="seg lcam-proto">'
-      + [['onvif', 'ONVIF'], ['rtsp', 'RTSP'], ['gb28181', '国标 GB/T 28181']].map(function (x) {
-        return '<button class="' + (p === x[0] ? 'active' : '') + '" data-act="lcam-proto" data-proto="' + x[0] + '">' + x[1] + '</button>';
-      }).join('') + '</div>'
-      + nameField()
-      + roomField();
+    var p = S.proto, c = S.editing, editing = !!c;
+    var html = '<h3>' + (editing ? '编辑摄像头' : '添加摄像头') + '</h3><p class="sheet-sub">' + (editing
+      ? '修改「' + esc(c.name) + '」的接入参数或码流；密码类字段留空表示沿用已保存的凭据。'
+      : '选择接入方式并填写连接参数，配置只保存在家庭中枢本地。') + '</p>';
+
+    html += '<div class="lcam-sec">' + secHead(1, '接入协议', '不确定时优先选 ONVIF') + protoCards() + '</div>';
+    html += '<div class="lcam-sec">' + secHead(2, '基本信息', '显示名称与所属房间') + nameField() + roomField() + '</div>';
 
     if (p === 'onvif') {
-      html += '<div class="lcam-row">' + field('lcam-host', '主机地址', { placeholder: '192.0.2.64' }) + field('lcam-port', '端口', { type: 'number', inputmode: 'numeric', placeholder: '80' }) + '</div>'
-        + '<div class="lcam-row">' + field('lcam-user', '用户名', { placeholder: 'admin' }) + field('lcam-pass', '密码', { type: 'password' }) + '</div>'
-        + field('lcam-onvif-path', 'ONVIF 路径（可选）', { placeholder: '/onvif/device_service' })
-        + '<div class="lcam-hint">' + ic('info-circle') + '<span>保存后中枢会读取设备的媒体能力、取流地址与云台服务；支持云台的设备会自动出现方向键。</span></div>'
-        + '<button class="btn soft lcam-discover-btn" data-act="lcam-discover">' + ic('radar') + (S.discovering ? '搜索中…' : '搜索局域网 ONVIF 设备') + '</button>'
-        + foundHtml();
+      html += '<div class="lcam-sec">' + secHead(3, '连接参数', 'ONVIF 设备地址与账号')
+        + '<div class="lcam-row">' + field('lcam-host', '主机地址', { placeholder: '192.168.1.64', inputmode: 'url' }) + field('lcam-port', '端口', { type: 'number', inputmode: 'numeric', placeholder: '80', opt: true }) + '</div>'
+        + '<div class="lcam-row">' + field('lcam-user', '用户名', { placeholder: 'admin', opt: true }) + field('lcam-pass', '密码', { type: 'password', placeholder: editing ? '留空沿用已保存密码' : '设备登录密码', opt: true }) + '</div>'
+        + '<button type="button" class="btn soft lcam-discover-btn" data-act="lcam-discover">' + ic('radar') + (S.discovering ? '搜索中…' : '搜索局域网 ONVIF 设备') + '</button>'
+        + foundHtml() + '</div>'
+        + '<div class="lcam-sec">' + secHead(4, '码流与录像', '选择实时预览使用的码流')
+        + '<div class="lcam-streams" role="radiogroup" aria-label="码流选择">' + streamOptions() + '</div>'
+        + (editing && !(c.profiles || []).length ? '<div class="lcam-fhint">暂未读取到设备的码流列表（设备可能离线）；保存后重新探测会刷新可用码流。</div>' : '')
+        + recordRow() + '</div>'
+        + advHtml(
+          field('lcam-onvif-path', 'ONVIF 设备服务路径', { placeholder: '/onvif/device_service', opt: true, hint: '一般保持默认；只有设备改过 ONVIF 服务路径时才需要填写。' })
+          + field('lcam-onvif-rtsp', 'RTSP 取流地址', { placeholder: 'rtsp://user:pass@192.168.1.64:554/stream1', opt: true, hint: '留空由中枢向设备自动获取；填写后优先使用该地址，可在地址中直接写账号密码。' })
+          + field('lcam-onvif-snap', '抓图地址', { placeholder: 'http://192.168.1.64/snapshot.jpg', opt: true, hint: '留空由设备返回；离线时可显示最近一张抓图。' }),
+          '高级设置', 'ONVIF 路径 · 自定义 RTSP / 抓图地址');
     } else if (p === 'rtsp') {
-      html += field('lcam-rtsp', 'RTSP 地址', { placeholder: 'rtsp://user:pass@192.0.2.64:554/stream1' })
-        + field('lcam-snap', '抓图地址（可选）', { placeholder: 'http://192.0.2.64/snapshot.jpg' })
-        + '<div class="lcam-hint">' + ic('info-circle') + '<span>实时预览需要摄像头输出 H.264 码流；H.265 设备请先在摄像头后台切到 H.264 子码流。抓图地址用于离线时显示最近画面。</span></div>';
+      html += '<div class="lcam-sec">' + secHead(3, '连接参数', 'RTSP 取流地址')
+        + field('lcam-rtsp', 'RTSP 地址', { placeholder: 'rtsp://user:pass@192.168.1.64:554/stream1', hint: '实时预览需要 H.264 码流；H.265 设备请先在摄像头后台切到 H.264 子码流。' })
+        + field('lcam-snap', '抓图地址', { placeholder: 'http://192.168.1.64/snapshot.jpg', opt: true, hint: '用于离线时显示最近画面；留空则只从 RTSP 流抓帧。' })
+        + '</div>'
+        + '<div class="lcam-sec">' + secHead(4, '录像', '本地分段保存') + recordRow() + '</div>';
     } else {
-      html += field('lcam-gb-id', '设备编码（20 位）', { maxlength: 20, inputmode: 'numeric', placeholder: '34020000001320000001' })
-        + field('lcam-gb-pass', '设备注册密码', { type: 'password' })
-        + field('lcam-gb-channel', '视频通道编码（可选）', { maxlength: 20, inputmode: 'numeric', placeholder: 'IPC 留空即等于设备编码' })
-        + '<div class="lcam-row">' + field('lcam-gb-ip', '本机 IP（可选）', { placeholder: '自动探测' }) + field('lcam-gb-sip', 'SIP 端口（可选）', { type: 'number', inputmode: 'numeric', placeholder: '5060' }) + '</div>'
-        + '<div class="lcam-hint lcam-gb-hint" id="lcam-gb-hint">' + ic('info-circle') + '<span>' + gbHintHtml() + '</span></div>';
+      html += '<div class="lcam-sec">' + secHead(3, '国标参数', '设备编码与注册密码')
+        + field('lcam-gb-id', '设备编码（20 位）', { maxlength: 20, inputmode: 'numeric', placeholder: '34020000001320000001', hint: 'IPC / NVR 的国标设备编码，也是 SIP 注册用户名。' })
+        + field('lcam-gb-pass', '设备注册密码', { type: 'password', placeholder: editing ? '留空沿用已保存密码' : '与摄像头本地 SIP 密码一致' })
+        + field('lcam-gb-channel', '视频通道编码', { maxlength: 20, inputmode: 'numeric', placeholder: 'IPC 留空即等于设备编码', opt: true, hint: 'NVR 多通道时填写对应通道的 20 位国标编码。' })
+        + '<div class="lcam-hint lcam-gb-hint" id="lcam-gb-hint">' + ic('info-circle') + '<span>' + gbHintHtml() + '</span></div>'
+        + '</div>'
+        + '<div class="lcam-sec">' + secHead(4, '录像', '本地分段保存') + recordRow() + '</div>'
+        + advHtml(
+          field('lcam-gb-domain', '域编码', { maxlength: 10, inputmode: 'numeric', placeholder: '默认取设备编码前 10 位', opt: true, hint: '10 位数字；留空自动取设备编码前 10 位。' })
+          + '<div class="lcam-row">' + field('lcam-gb-ip', '本机 IP', { placeholder: '自动探测', opt: true, hint: '中枢对本设备可达的局域网 IP。' }) + field('lcam-gb-sip', 'SIP 端口', { type: 'number', inputmode: 'numeric', placeholder: '5060', opt: true, hint: '中枢内置 SIP 服务监听端口，默认 5060。' }) + '</div>'
+          + field('lcam-gb-rtp', 'RTP 收流端口', { type: 'number', inputmode: 'numeric', placeholder: '自动分配（偶数）', opt: true, hint: '接收设备视频流的本地端口，必须是偶数；留空自动分配。' }),
+          '高级设置', '域编码 · 本机 IP / 端口 · RTP 收流端口');
     }
-    html += '<button class="btn lcam-save" data-act="lcam-save">' + ic('link') + '保存并连接</button>'
-      + '<button class="btn ghost" data-act="close-sheet">取消</button>';
+
+    html += '<div class="lcam-foot"><button type="button" class="btn lcam-save" data-act="lcam-save">' + ic(editing ? 'check' : 'link') + (editing ? '保存修改' : '保存并连接') + '</button>'
+      + '<button type="button" class="btn ghost lcam-cancel" data-act="close-sheet">取消</button></div>';
     return html;
   }
 
@@ -692,54 +790,207 @@
   }
 
   function val(id) { var el = document.getElementById(id); return el ? String(el.value || '').trim() : ''; }
+  function checked(id) { var el = document.getElementById(id); return !!(el && el.checked); }
+  function setVal(id, v) { var el = document.getElementById(id); if (el) el.value = v == null ? '' : String(v); }
 
-  // 读取表单 → { cfg } 或 { error }
+  // 进入编辑：带入已有摄像头，码流默认选中当前使用的 token
+  function edit(c) {
+    S.editing = c || null;
+    S.proto = (c && c.protocol) || 'onvif';
+    S.stream = (c && c.profile_token) || 'auto';
+    S.found = null;
+    S.discovering = false;
+  }
+
+  // 编辑模式预填表单（密码不回显）
+  function prefill() {
+    var c = S.editing;
+    if (!c) return;
+    var nameSel = document.getElementById('lcam-name'), nameCustom = document.getElementById('lcam-name-custom');
+    if (nameSel) {
+      var hasName = false;
+      Array.prototype.forEach.call(nameSel.options, function (o) { if (o.value === c.name) hasName = true; });
+      if (hasName) { nameSel.value = c.name; if (nameCustom) nameCustom.hidden = true; }
+      else { nameSel.value = '__custom'; if (nameCustom) { nameCustom.value = c.name || ''; nameCustom.hidden = false; } }
+    }
+    var roomSel = document.getElementById('lcam-room'), roomCustom = document.getElementById('lcam-room-custom');
+    if (roomSel) {
+      if (!c.room_name) { roomSel.value = ''; if (roomCustom) roomCustom.hidden = true; }
+      else {
+        var hasRoom = false;
+        Array.prototype.forEach.call(roomSel.options, function (o) { if (o.value === c.room_name) hasRoom = true; });
+        if (hasRoom) { roomSel.value = c.room_name; if (roomCustom) roomCustom.hidden = true; }
+        else { roomSel.value = '__custom'; if (roomCustom) { roomCustom.value = c.room_name; roomCustom.hidden = false; } }
+      }
+    }
+    if (c.protocol === 'onvif') {
+      setVal('lcam-host', c.host);
+      setVal('lcam-port', c.port || '');
+      setVal('lcam-user', c.username || '');
+      setVal('lcam-onvif-path', c.onvif_path || '');
+      setVal('lcam-onvif-rtsp', c.rtsp_url || '');
+      setVal('lcam-onvif-snap', c.snapshot_url || '');
+    } else if (c.protocol === 'rtsp') {
+      setVal('lcam-rtsp', c.rtsp_url || '');
+      setVal('lcam-snap', c.snapshot_url || '');
+    } else if (c.protocol === 'gb28181') {
+      var g = c.gb || {};
+      setVal('lcam-gb-id', g.device_id || c.gb_device_id || '');
+      setVal('lcam-gb-channel', g.channel_id || '');
+      setVal('lcam-gb-domain', g.domain || '');
+      setVal('lcam-gb-ip', g.local_ip || '');
+      setVal('lcam-gb-sip', g.local_sip_port || '');
+      setVal('lcam-gb-rtp', g.local_rtp_port || '');
+      // 注册密码不回显，留空沿用
+    }
+    var rec = document.getElementById('lcam-record');
+    if (rec) rec.checked = !!c.record;
+  }
+
+  // 读取表单 → { cfg } 或 { field, error }
   function collect() {
-    var p = S.proto;
+    var p = S.proto, c = S.editing;
+    function bad(fieldId, error) { return { field: fieldId, error: error }; }
+    function checkHttp(fieldId, label) {
+      var v = val(fieldId);
+      if (v && !/^https?:\/\//i.test(v)) return bad(fieldId, label + '需以 http:// 或 https:// 开头');
+      return null;
+    }
     var name = selectedValue('lcam-name');
-    if (!name) return { error: val('lcam-name') === '__custom' ? '请填写自定义摄像头名称' : '请选择摄像头名称' };
+    if (!name) {
+      var customName = val('lcam-name') === '__custom';
+      return customName ? bad('lcam-name-custom', '请填写自定义摄像头名称') : bad('lcam-name', '请选择或填写摄像头名称');
+    }
     var room = selectedValue('lcam-room');
-    if (val('lcam-room') === '__custom' && !room) return { error: '请填写自定义房间名称' };
-    var cfg = { name: name, room_name: room || null, protocol: p };
+    if (val('lcam-room') === '__custom' && !room) return bad('lcam-room-custom', '请填写自定义房间名称');
+    var cfg = { name: name, room_name: room || null, protocol: p, record: checked('lcam-record') };
+    if (c && c.id) cfg.id = c.id;
+
     if (p === 'onvif') {
       var host = val('lcam-host');
-      if (!host) return { error: '请填写 ONVIF 主机地址（可点「搜索局域网 ONVIF 设备」）' };
+      if (!host) return bad('lcam-host', '请填写 ONVIF 主机地址，或点「搜索局域网 ONVIF 设备」自动填入');
       cfg.host = host;
-      var port = parseInt(val('lcam-port'), 10);
-      if (port) { if (port < 1 || port > 65535) return { error: '端口应在 1–65535 之间' }; cfg.port = port; }
+      var portRaw = val('lcam-port');
+      if (portRaw) {
+        if (!/^\d+$/.test(portRaw)) return bad('lcam-port', '端口应为 1–65535 的数字');
+        var port = parseInt(portRaw, 10);
+        if (port < 1 || port > 65535) return bad('lcam-port', '端口应在 1–65535 之间');
+        cfg.port = port;
+      }
       if (val('lcam-user')) cfg.username = val('lcam-user');
       if (val('lcam-pass')) cfg.password = val('lcam-pass');
-      if (val('lcam-onvif-path')) cfg.onvif_path = val('lcam-onvif-path');
+      var opath = val('lcam-onvif-path');
+      if (opath) { if (opath.charAt(0) !== '/') opath = '/' + opath; cfg.onvif_path = opath; }
+      var orts = val('lcam-onvif-rtsp');
+      if (orts) { if (!/^rtsp:\/\//i.test(orts)) return bad('lcam-onvif-rtsp', 'RTSP 地址需以 rtsp:// 开头'); cfg.rtsp_url = orts; }
+      var oe = checkHttp('lcam-onvif-snap', '抓图地址');
+      if (oe) return oe;
+      if (val('lcam-onvif-snap')) cfg.snapshot_url = val('lcam-onvif-snap');
+      var streamEl = document.querySelector('input[name="lcam-stream"]:checked');
+      var stream = streamEl ? streamEl.value : 'auto';
+      if (stream && (stream !== 'auto' || c)) cfg.profile_token = stream;
     } else if (p === 'rtsp') {
       var url = val('lcam-rtsp');
-      if (!/^rtsp:\/\//i.test(url)) return { error: 'RTSP 地址需以 rtsp:// 开头' };
+      if (!url) return bad('lcam-rtsp', '请填写 RTSP 取流地址');
+      if (!/^rtsp:\/\//i.test(url)) return bad('lcam-rtsp', 'RTSP 地址需以 rtsp:// 开头，例如 rtsp://user:pass@192.168.1.64:554/stream1');
       cfg.rtsp_url = url;
+      var re = checkHttp('lcam-snap', '抓图地址');
+      if (re) return re;
       if (val('lcam-snap')) cfg.snapshot_url = val('lcam-snap');
     } else {
       var id = val('lcam-gb-id');
-      if (!/^\d{20}$/.test(id)) return { error: '国标设备编码必须是 20 位数字' };
+      if (!id) return bad('lcam-gb-id', '请填写 20 位国标设备编码');
+      if (!/^\d{20}$/.test(id)) return bad('lcam-gb-id', '国标设备编码必须是 20 位数字（当前 ' + id.length + ' 位）');
       var pass = val('lcam-gb-pass');
-      if (!pass) return { error: '请填写设备注册密码（与摄像头本地配置的 SIP 密码一致）' };
+      var sameId = !!(c && ((c.gb && c.gb.device_id === id) || c.gb_device_id === id));
+      if (!pass && !sameId) return bad('lcam-gb-pass', '请填写设备注册密码（与摄像头本地配置的 SIP 密码一致）');
       var gb = { device_id: id, password: pass };
       var ch = val('lcam-gb-channel');
-      if (ch) { if (!/^\d{20}$/.test(ch)) return { error: '通道编码也必须是 20 位数字' }; gb.channel_id = ch; }
+      if (ch) { if (!/^\d{20}$/.test(ch)) return bad('lcam-gb-channel', '通道编码也必须是 20 位数字（当前 ' + ch.length + ' 位）'); gb.channel_id = ch; }
+      var dom = val('lcam-gb-domain');
+      if (dom) { if (!/^\d{10}$/.test(dom)) return bad('lcam-gb-domain', '域编码应为 10 位数字'); gb.domain = dom; }
       if (val('lcam-gb-ip')) gb.local_ip = val('lcam-gb-ip');
-      var sip = parseInt(val('lcam-gb-sip'), 10);
-      if (sip) { if (sip < 1 || sip > 65535) return { error: 'SIP 端口应在 1–65535 之间' }; gb.local_sip_port = sip; }
+      var sipRaw = val('lcam-gb-sip');
+      if (sipRaw) {
+        if (!/^\d+$/.test(sipRaw)) return bad('lcam-gb-sip', 'SIP 端口应为 1–65535 的数字');
+        var sip = parseInt(sipRaw, 10);
+        if (sip < 1 || sip > 65535) return bad('lcam-gb-sip', 'SIP 端口应在 1–65535 之间');
+        gb.local_sip_port = sip;
+      }
+      var rtpRaw = val('lcam-gb-rtp');
+      if (rtpRaw) {
+        if (!/^\d+$/.test(rtpRaw)) return bad('lcam-gb-rtp', 'RTP 收流端口应为数字');
+        var rtp = parseInt(rtpRaw, 10);
+        if (rtp < 2 || rtp > 65535) return bad('lcam-gb-rtp', 'RTP 收流端口应在 2–65535 之间');
+        if (rtp % 2 !== 0) return bad('lcam-gb-rtp', 'RTP 收流端口必须是偶数（RTP/RTCP 成对使用）');
+        gb.local_rtp_port = rtp;
+      }
       cfg.gb = gb;
     }
     return { cfg: cfg };
   }
 
+  function clearErrors() {
+    Array.prototype.forEach.call(document.querySelectorAll('.lcam-invalid'), function (el) {
+      el.classList.remove('lcam-invalid'); el.removeAttribute('aria-invalid');
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('.lcam-err'), function (el) {
+      if (el.parentNode) el.parentNode.removeChild(el);
+    });
+  }
+
+  // 校验错误就地显示：标红字段 + 字段下方说明 + 滚动到可见
+  function showErrors(fieldId, message) {
+    clearErrors();
+    var el = fieldId ? document.getElementById(fieldId) : null;
+    if (!el) { if (message) toast(message, true); return; }
+    el.classList.add('lcam-invalid');
+    el.setAttribute('aria-invalid', 'true');
+    var wrap = (el.closest && el.closest('.lcam-field')) || el.parentNode;
+    var box = document.createElement('div');
+    box.className = 'lcam-err';
+    box.setAttribute('role', 'alert');
+    box.innerHTML = ic('alert-triangle') + '<span>' + esc(message) + '</span>';
+    wrap.appendChild(box);
+    try { el.focus({ preventScroll: true }); } catch (e) { try { el.focus(); } catch (e2) { /* noop */ } }
+    try { el.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e3) { /* noop */ }
+  }
+
+  function setSavingUi(on) {
+    var btn = document.querySelector('[data-act="lcam-save"]');
+    if (!btn) return;
+    btn.disabled = !!on;
+    btn.classList.toggle('is-busy', !!on);
+    if (on) {
+      btn.innerHTML = '<span class="lcam-spin"></span><span>保存中…</span>';
+    } else {
+      btn.innerHTML = ic(S.editing ? 'check' : 'link') + (S.editing ? '保存修改' : '保存并连接');
+    }
+  }
+
   function save() {
     if (S.saving) return Promise.resolve(null);
+    clearErrors();
     var col = collect();
-    if (col.error) return Promise.resolve({ ok: false, message: col.error, invalid: true });
+    if (col.error) {
+      showErrors(col.field, col.error);
+      return Promise.resolve({ ok: false, message: col.error, invalid: true, field: col.field });
+    }
     S.saving = true;
+    setSavingUi(true);
+    var edited = !!S.editing;
     return live().addCamera(col.cfg).then(function (r) {
       S.saving = false;
-      if (r && r.ok && r.camera && r.camera.protocol === 'gb28181') loadGb(true);
+      setSavingUi(false);
+      if (r && r.ok) {
+        if (r.camera && r.camera.protocol === 'gb28181') loadGb(true);
+        r.edited = edited;
+      }
       return r;
+    }, function (err) {
+      S.saving = false;
+      setSavingUi(false);
+      return { ok: false, message: (err && err.message) || String(err) };
     });
   }
 
@@ -760,12 +1011,15 @@
     loadGb: loadGb,
     collect: collect,
     save: save,
+    edit: edit,
+    prefill: prefill,
+    showErrors: showErrors,
     isLive: isLive,
     cams: cams,
     camById: camById,
     proto: function (p) { S.proto = p; },
     setFound: function (list) { S.found = list; S.discovering = false; },
     setDiscovering: function (b) { S.discovering = !!b; if (b) S.found = null; },
-    resetForm: function () { S.found = null; S.discovering = false; }
+    resetForm: function () { S.found = null; S.discovering = false; S.saving = false; S.editing = null; S.stream = 'auto'; clearErrors(); }
   };
 })();

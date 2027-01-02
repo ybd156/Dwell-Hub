@@ -25,8 +25,8 @@ use crate::onvif::{self, OnvifClient, OnvifProfile};
 use crate::ps::annexb_keyframe;
 use crate::rtsp::{self, RtspBackchannel, RtspClient, VideoCodec};
 use crate::{
-    now_ms, CameraConfig, CameraError, CameraEvent, CameraEventKind, CameraInfo, DiscoveredCamera, GbChannel, LiveMsg,
-    LiveSubscription, Protocol, PtzCommand, PtzPreset, RecordingSegment, Result,
+    now_ms, CameraConfig, CameraError, CameraEvent, CameraEventKind, CameraInfo, CameraProfileView, DiscoveredCamera,
+    GbChannel, LiveMsg, LiveSubscription, Protocol, PtzCommand, PtzPreset, RecordingSegment, Result,
 };
 
 /// 录像分段时长：到点后在下一个关键帧处切段。
@@ -74,7 +74,7 @@ struct CamRuntime {
 
 impl CamRuntime {
     fn new(cfg: CameraConfig) -> Self {
-        let info = CameraInfo {
+        let mut info = CameraInfo {
             id: cfg.id.clone(),
             name: cfg.name.clone(),
             protocol: cfg.protocol.as_str().to_string(),
@@ -85,6 +85,7 @@ impl CamRuntime {
             gb_device_id: cfg.gb.as_ref().map(|g| g.device_id.clone()),
             ..Default::default()
         };
+        info.apply_config_view(&cfg);
         Self {
             cfg,
             info: Mutex::new(info),
@@ -274,10 +275,26 @@ impl CameraManager {
     }
 
     /// 新增或更新一台摄像头（校验 → 保存 → 探测）。探测失败不会丢配置，错误写在 `last_error`。
-    pub async fn add(&self, cfg: CameraConfig) -> Result<CameraInfo> {
+    ///
+    /// 更新已有摄像头时：若本次未填用户名/密码（或密码为空），保留原凭据；
+    /// 回显的 RTSP/抓图地址里脱敏的 `***` 密码也会还原为原值。
+    pub async fn add(&self, mut cfg: CameraConfig) -> Result<CameraInfo> {
+        cfg.profile_token = cfg
+            .profile_token
+            .take()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        cfg.onvif_path = cfg
+            .onvif_path
+            .take()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
         cfg.validate()?;
         if cfg.id.trim().is_empty() {
             return Err(CameraError::Invalid("摄像头 id 不能为空".into()));
+        }
+        if let Some(old_cfg) = self.inner.cameras.read().await.get(&cfg.id).map(|r| r.cfg.clone()) {
+            merge_secrets(&mut cfg, &old_cfg);
         }
         let rt = Arc::new(CamRuntime::new(cfg.clone()));
         let old = self.inner.cameras.write().await.insert(cfg.id.clone(), rt.clone());
@@ -287,7 +304,8 @@ impl CameraManager {
             old.stop_events().await;
         }
         self.refresh_credentials().await;
-        let (info, res) = probe_config(&self.inner, &cfg).await;
+        let (mut info, res) = probe_config(&self.inner, &cfg).await;
+        info.apply_config_view(&cfg);
         *rt.info.lock().await = info;
         *rt.resolved.lock().await = res;
         if cfg.record {
@@ -342,7 +360,8 @@ impl CameraManager {
     pub async fn refresh(&self, id: &str) -> Result<CameraInfo> {
         let rt = self.runtime(id).await?;
         self.refresh_credentials().await;
-        let (info, res) = probe_config(&self.inner, &rt.cfg).await;
+        let (mut info, res) = probe_config(&self.inner, &rt.cfg).await;
+        info.apply_config_view(&rt.cfg);
         *rt.info.lock().await = info;
         *rt.resolved.lock().await = res;
         if rt.cfg.record {
@@ -361,7 +380,8 @@ impl CameraManager {
         self.refresh_credentials().await;
         let rts: Vec<Arc<CamRuntime>> = self.inner.cameras.read().await.values().cloned().collect();
         for rt in &rts {
-            let (info, res) = probe_config(&self.inner, &rt.cfg).await;
+            let (mut info, res) = probe_config(&self.inner, &rt.cfg).await;
+            info.apply_config_view(&rt.cfg);
             *rt.info.lock().await = info;
             *rt.resolved.lock().await = res;
             if rt.cfg.record && rt.rec.lock().await.is_none() {
@@ -884,7 +904,7 @@ async fn ensure_platform(inner: &Arc<Inner>, gb: &crate::GbConfig) -> Result<Arc
 }
 
 fn offline_info(cfg: &CameraConfig, err: &CameraError) -> CameraInfo {
-    CameraInfo {
+    let mut info = CameraInfo {
         id: cfg.id.clone(),
         name: cfg.name.clone(),
         protocol: cfg.protocol.as_str().to_string(),
@@ -896,6 +916,120 @@ fn offline_info(cfg: &CameraConfig, err: &CameraError) -> CameraInfo {
         last_error: Some(err.to_string()),
         gb_device_id: cfg.gb.as_ref().map(|g| g.device_id.clone()),
         ..Default::default()
+    };
+    info.apply_config_view(cfg);
+    info
+}
+
+/// 把码流列表转成对外视图：每个视频源内分辨率最高者标为主码流，`current` 标出当前使用的码流。
+fn profile_views(profiles: &[OnvifProfile], current: Option<&str>) -> Vec<CameraProfileView> {
+    let key_of = |p: &OnvifProfile| p.source_token.clone().unwrap_or_else(|| p.token.clone());
+    let px_of = |p: &OnvifProfile| (p.width as u64) * (p.height as u64);
+    let mut max_px: HashMap<String, u64> = HashMap::new();
+    for p in profiles {
+        let e = max_px.entry(key_of(p)).or_insert(0);
+        if px_of(p) > *e {
+            *e = px_of(p);
+        }
+    }
+    let mut main_taken: HashSet<String> = HashSet::new();
+    profiles
+        .iter()
+        .map(|p| {
+            let key = key_of(p);
+            let max = max_px.get(&key).copied().unwrap_or(0);
+            let main = if max == 0 {
+                // 设备没报分辨率：每个视频源的第一路当主码流
+                main_taken.insert(key)
+            } else {
+                px_of(p) == max && main_taken.insert(key)
+            };
+            CameraProfileView {
+                token: p.token.clone(),
+                name: p.name.clone(),
+                encoding: p.codec_label(),
+                width: p.width,
+                height: p.height,
+                resolution: if p.width > 0 && p.height > 0 {
+                    Some(format!("{}×{}", p.width, p.height))
+                } else {
+                    None
+                },
+                fps: p.fps,
+                bitrate_kbps: p.bitrate_kbps,
+                source_token: p.source_token.clone(),
+                main,
+                current: current == Some(p.token.as_str()),
+            }
+        })
+        .collect()
+}
+
+/// 解析用户选择的码流：支持具体 token、`main`（主码流：优先 H.264、分辨率最高）、`sub`/`auto`（最低分辨率 H.264）。
+fn choose_requested_profile<'a>(profiles: &'a [OnvifProfile], want: Option<&str>) -> Option<&'a OnvifProfile> {
+    match want.map(str::trim).filter(|s| !s.is_empty()) {
+        Some("main") | Some("主码流") => {
+            let mut best: Option<&OnvifProfile> = None;
+            for p in profiles {
+                let score = |q: &OnvifProfile| (q.is_h264(), (q.width as u64) * (q.height as u64), q.bitrate_kbps.unwrap_or(0));
+                if best.map(|b| score(p) > score(b)).unwrap_or(true) {
+                    best = Some(p);
+                }
+            }
+            best
+        }
+        Some("sub") | Some("子码流") | Some("auto") | Some("自动") => OnvifClient::choose_profile(profiles, None),
+        other => OnvifClient::choose_profile(profiles, other),
+    }
+}
+
+/// 更新已有摄像头时合并敏感/易失字段：本次留空的凭据沿用原配置。
+fn merge_secrets(cfg: &mut CameraConfig, old: &CameraConfig) {
+    fn fill(dst: &mut Option<String>, src: &Option<String>) {
+        let empty = dst.as_deref().map(|s| s.trim().is_empty()).unwrap_or(true);
+        if empty {
+            if let Some(v) = src.as_ref().filter(|s| !s.trim().is_empty()) {
+                *dst = Some(v.clone());
+            }
+        }
+    }
+    fill(&mut cfg.username, &old.username);
+    fill(&mut cfg.password, &old.password);
+    // 编辑回显时 URL 中的密码已脱敏为 ***：把旧密码填回占位符（其余部分以用户本次编辑为准）
+    if let Some(u) = cfg.rtsp_url.clone() {
+        cfg.rtsp_url = Some(restore_url_password(&u, old.rtsp_url.as_deref()));
+    }
+    if let Some(u) = cfg.snapshot_url.clone() {
+        cfg.snapshot_url = Some(restore_url_password(&u, old.snapshot_url.as_deref()));
+    }
+    if let (Some(new_gb), Some(old_gb)) = (cfg.gb.as_mut(), old.gb.as_ref()) {
+        if new_gb.password.trim().is_empty() && new_gb.device_id == old_gb.device_id {
+            new_gb.password = old_gb.password.clone();
+        }
+    }
+}
+
+/// 把 URL 中 `user:***@` 的占位符换回旧密码；旧地址里没有可复用密码时，若用户未改动则保留旧地址。
+fn restore_url_password(new_url: &str, old_url: Option<&str>) -> String {
+    let Some(old) = old_url.filter(|s| !s.trim().is_empty()) else {
+        return new_url.to_string();
+    };
+    if !new_url.contains(":***@") {
+        return new_url.to_string();
+    }
+    let old_pass = old.find("://").and_then(|i| {
+        let rest = &old[i + 3..];
+        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let authority = &rest[..end];
+        let at = authority.rfind('@')?;
+        let userinfo = &authority[..at];
+        let colon = userinfo.find(':')?;
+        Some(&userinfo[colon + 1..])
+    });
+    match old_pass {
+        Some(pass) if !pass.is_empty() && pass != "***" => new_url.replacen(":***@", &format!(":{}@", pass), 1),
+        _ if new_url == crate::redact_url_password(old) => old.to_string(),
+        _ => new_url.to_string(),
     }
 }
 
@@ -930,7 +1064,7 @@ async fn probe_onvif(inner: &Arc<Inner>, cfg: &CameraConfig) -> Result<(CameraIn
     let pass = cfg.password.clone().unwrap_or_default();
     let client = OnvifClient::new(&host, port, &user, &pass, cfg.onvif_path.as_deref())?;
     let probe = client.probe().await?;
-    let chosen = OnvifClient::choose_profile(&probe.profiles, cfg.profile_token.as_deref()).cloned();
+    let chosen = choose_requested_profile(&probe.profiles, cfg.profile_token.as_deref()).cloned();
     let media_url = probe.media_url.clone().unwrap_or_else(|| client.device_url.clone());
 
     let mut stream_uri = cfg.rtsp_url.clone().filter(|s| !s.trim().is_empty());
@@ -975,6 +1109,8 @@ async fn probe_onvif(inner: &Arc<Inner>, cfg: &CameraConfig) -> Result<(CameraIn
         last_seen: Some(now_ms() / 1000),
         ..Default::default()
     };
+    info.profiles = profile_views(&probe.profiles, chosen.as_ref().map(|p| p.token.as_str()));
+    info.profile_token = chosen.as_ref().map(|p| p.token.clone());
     if let Some(p) = &chosen {
         info.codec = Some(p.codec_label());
         if p.width > 0 && p.height > 0 {
@@ -1689,5 +1825,145 @@ async fn gb_event_loop(inner: Arc<Inner>, rt: Arc<CamRuntime>) {
             let channel = a.channel.or_else(|| Some(gb.effective_channel()));
             emit_event(&inner, &rt, CameraEventKind::Motion, a.active, channel);
         }
+    }
+}
+
+#[cfg(test)]
+mod view_tests {
+    use super::*;
+
+    fn prof(token: &str, w: u32, h: u32, enc: &str, src: Option<&str>) -> OnvifProfile {
+        OnvifProfile {
+            token: token.into(),
+            name: token.into(),
+            encoding: enc.into(),
+            width: w,
+            height: h,
+            fps: Some(25.0),
+            bitrate_kbps: Some(1024),
+            source_token: src.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn profile_views_marks_main_sub_and_current() {
+        let profiles = vec![
+            prof("sub", 640, 360, "H264", Some("src1")),
+            prof("main", 1920, 1080, "H264", Some("src1")),
+            prof("main2", 1280, 720, "H265", Some("src2")),
+            prof("sub2", 352, 288, "H264", Some("src2")),
+        ];
+        let views = profile_views(&profiles, Some("sub"));
+        let by = |t: &str| views.iter().find(|v| v.token == t).unwrap().clone();
+        assert!(by("main").main, "最高分辨率应为该视频源主码流");
+        assert!(!by("sub").main);
+        assert!(by("main2").main, "每个视频源各自有主码流");
+        assert!(!by("sub2").main);
+        assert!(by("sub").current);
+        assert!(!by("main").current);
+        assert_eq!(by("main").resolution.as_deref(), Some("1920×1080"));
+        assert_eq!(by("main").encoding, "H.264");
+        assert_eq!(by("main2").encoding, "H.265");
+        assert_eq!(by("main").fps, Some(25.0));
+        assert_eq!(by("main").bitrate_kbps, Some(1024));
+    }
+
+    #[test]
+    fn requested_profile_supports_main_sub_auto_and_token() {
+        let profiles = vec![
+            prof("sub", 640, 360, "H264", None),
+            prof("main", 1920, 1080, "H264", None),
+            prof("h265", 3840, 2160, "H265", None),
+        ];
+        assert_eq!(choose_requested_profile(&profiles, Some("main")).unwrap().token, "main");
+        assert_eq!(choose_requested_profile(&profiles, Some("sub")).unwrap().token, "sub");
+        assert_eq!(choose_requested_profile(&profiles, Some("auto")).unwrap().token, "sub");
+        assert_eq!(choose_requested_profile(&profiles, None).unwrap().token, "sub");
+        assert_eq!(choose_requested_profile(&profiles, Some("")).unwrap().token, "sub");
+        assert_eq!(choose_requested_profile(&profiles, Some("h265")).unwrap().token, "h265");
+        // 未知 token 回退到自动（最低分辨率 H.264）
+        assert_eq!(choose_requested_profile(&profiles, Some("gone")).unwrap().token, "sub");
+    }
+
+    #[test]
+    fn merge_secrets_keeps_old_credentials_and_redacted_urls() {
+        let old = CameraConfig {
+            id: "c1".into(),
+            name: "旧".into(),
+            room_name: None,
+            protocol: Protocol::Rtsp,
+            host: None,
+            port: None,
+            username: Some("admin".into()),
+            password: Some("secret".into()),
+            onvif_path: None,
+            rtsp_url: Some("rtsp://admin:secret@192.0.2.1/live".into()),
+            snapshot_url: Some("http://admin:secret@192.0.2.1/snap.jpg".into()),
+            profile_token: None,
+            gb: Some(crate::GbConfig {
+                device_id: "34020000001320000001".into(),
+                password: "gbpass".into(),
+                domain: None,
+                channel_id: None,
+                local_ip: None,
+                local_sip_port: None,
+                local_rtp_port: None,
+            }),
+            record: false,
+        };
+        let mut new = old.clone();
+        new.username = Some("".into());
+        new.password = None;
+        new.rtsp_url = Some(crate::redact_url_password(old.rtsp_url.as_deref().unwrap()));
+        new.snapshot_url = Some(crate::redact_url_password(old.snapshot_url.as_deref().unwrap()));
+        new.gb.as_mut().unwrap().password = String::new();
+        merge_secrets(&mut new, &old);
+        assert_eq!(new.username.as_deref(), Some("admin"));
+        assert_eq!(new.password.as_deref(), Some("secret"));
+        assert_eq!(new.rtsp_url, old.rtsp_url);
+        assert_eq!(new.snapshot_url, old.snapshot_url);
+        assert_eq!(new.gb.as_ref().unwrap().password, "gbpass");
+
+        // 只改主机、保留 *** 占位符：新主机生效且旧密码被填回
+        let mut moved = old.clone();
+        moved.rtsp_url = Some("rtsp://admin:***@192.0.2.99:554/live".into());
+        merge_secrets(&mut moved, &old);
+        assert_eq!(moved.rtsp_url.as_deref(), Some("rtsp://admin:secret@192.0.2.99:554/live"));
+
+        // 用户输入了全新密码：以新密码为准
+        let mut fresh = old.clone();
+        fresh.rtsp_url = Some("rtsp://admin:newpass@192.0.2.99:554/live".into());
+        merge_secrets(&mut fresh, &old);
+        assert_eq!(fresh.rtsp_url.as_deref(), Some("rtsp://admin:newpass@192.0.2.99:554/live"));
+    }
+
+    #[test]
+    fn config_view_echoes_fields_and_redacts_password() {
+        let cfg = CameraConfig {
+            id: "c2".into(),
+            name: "门口".into(),
+            room_name: Some("玄关".into()),
+            protocol: Protocol::Onvif,
+            host: Some("192.0.2.10".into()),
+            port: Some(8080),
+            username: Some("admin".into()),
+            password: Some("secret".into()),
+            onvif_path: Some("/onvif/device_service".into()),
+            rtsp_url: Some("rtsp://admin:secret@192.0.2.10:554/stream".into()),
+            snapshot_url: Some("http://192.0.2.10/snap.jpg".into()),
+            profile_token: Some("main".into()),
+            gb: None,
+            record: true,
+        };
+        let mut info = CameraInfo::default();
+        info.apply_config_view(&cfg);
+        assert_eq!(info.record, true);
+        assert_eq!(info.onvif_path.as_deref(), Some("/onvif/device_service"));
+        assert_eq!(info.rtsp_url.as_deref(), Some("rtsp://admin:***@192.0.2.10:554/stream"));
+        assert_eq!(info.snapshot_url.as_deref(), Some("http://192.0.2.10/snap.jpg"));
+        assert_eq!(info.profile_token.as_deref(), Some("main"));
+        let json = serde_json::to_string(&info).unwrap();
+        assert!(!json.contains("secret"), "对外视图不应包含密码: {json}");
+        assert!(json.contains("profiles"));
     }
 }

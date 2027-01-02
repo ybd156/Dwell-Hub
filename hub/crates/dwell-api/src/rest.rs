@@ -16,7 +16,8 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::backend::{
-    AttachDeviceRequest, BindAccountRequest, HubBackend, OAuthCompleteRequest, OAuthStartRequest,
+    AccountDiscoverRequest, AttachDeviceRequest, BindAccountRequest, HubBackend,
+    OAuthCompleteRequest, OAuthStartRequest,
 };
 use crate::error::ErrorBody;
 use crate::metrics::ApiMetrics;
@@ -288,6 +289,36 @@ pub(crate) async fn attach_account_device(
     Json(req): Json<AttachDeviceRequest>,
 ) -> Response {
     match state.backend.attach_account_device(&eco, req).await {
+        Ok(result) => Json(result).into_response(),
+        Err(e) => app_error(e),
+    }
+}
+
+/// `GET /api/v1/accounts/{eco}/discover` 的查询参数。
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct AccountDiscoverQuery {
+    /// 额外扫描的 CIDR 或单 IP（逗号分隔）；缺省只扫本机网卡网段。
+    #[serde(default)]
+    pub subnet: Option<String>,
+    /// 扫描总超时（毫秒）；默认 5000，服务端上限 8000。
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+}
+
+/// `GET /api/v1/accounts/{eco}/discover?subnet=192.168.1.0/24&timeout_ms=5000`
+///
+/// 局域网发现可绑定的格力/美的设备（无需云登录）。返回 `{ok, list, scanned, warnings?}`。
+pub(crate) async fn discover_account_devices(
+    State(state): State<AppState>,
+    Path(eco): Path<String>,
+    Query(q): Query<AccountDiscoverQuery>,
+) -> Response {
+    let timeout_ms = q.timeout_ms.unwrap_or(5000).clamp(200, 8000);
+    let req = AccountDiscoverRequest {
+        subnet: q.subnet,
+        timeout_ms: Some(timeout_ms),
+    };
+    match state.backend.discover_account_devices(&eco, req).await {
         Ok(result) => Json(result).into_response(),
         Err(e) => app_error(e),
     }

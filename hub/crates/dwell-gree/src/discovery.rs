@@ -4,7 +4,7 @@
 //! 设备以 **通用密钥加密的 `t:"pack"` 信封** 回应，解密后的 JSON 含 `mac`/`name`/`key`（设备 key）等。
 //! 本模块只解析 `mac`/`name`/`model`，不保存设备 key（key 由适配器绑定流程获取）。
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -103,36 +103,232 @@ pub fn parse_scan_reply(data: &[u8], src: SocketAddr) -> Result<DiscoveredGree, 
     })
 }
 
-fn parse_targets(broadcast_addr: Option<&str>) -> Result<Vec<SocketAddr>, GreeError> {
-    let mut out: Vec<SocketAddr> = Vec::new();
-    match broadcast_addr {
-        None => {
-            for t in DEFAULT_SCAN_TARGETS {
-                let sa: SocketAddr = t.parse().map_err(|e| {
-                    GreeError::Invalid(format!("internal scan target `{t}` is invalid: {e}"))
-                })?;
-                out.push(sa);
-            }
-        }
-        Some(spec) => {
-            for part in spec.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-                let sa = if let Ok(sa) = part.parse::<SocketAddr>() {
-                    sa
-                } else if let Ok(ip) = part.parse::<IpAddr>() {
-                    SocketAddr::new(ip, wire::DEFAULT_PORT)
+fn prefix_mask(prefix: u8) -> u32 {
+    if prefix == 0 {
+        0
+    } else {
+        u32::MAX << (32 - prefix)
+    }
+}
+
+/// 本机 IPv4 地址（Linux 优先读 `/proc/net/fib_trie`，失败时用默认路由出口地址兜底）。
+fn local_ipv4_addrs() -> Vec<Ipv4Addr> {
+    let mut out: Vec<Ipv4Addr> = Vec::new();
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(text) = std::fs::read_to_string("/proc/net/fib_trie") {
+            let lines: Vec<&str> = text.lines().collect();
+            for (idx, line) in lines.iter().enumerate() {
+                let t = line.trim();
+                let cand = if let Some(rest) = t.strip_prefix("|-- ") {
+                    rest
+                } else if let Some(rest) = t.strip_prefix("+-- ") {
+                    rest
                 } else {
-                    return Err(GreeError::Invalid(format!(
-                        "invalid scan target `{part}` (expected `ip` or `ip:port`, multiple targets separated by `,`)"
-                    )));
+                    continue;
                 };
-                out.push(sa);
-            }
-            if out.is_empty() {
-                return Err(GreeError::Invalid("empty scan target list".into()));
+                let Ok(ip) = cand.trim().parse::<Ipv4Addr>() else { continue };
+                let is_local = lines
+                    .get(idx + 1)
+                    .map(|next| next.contains("/32 host LOCAL"))
+                    .unwrap_or(false);
+                if is_local
+                    && !ip.is_loopback()
+                    && !ip.is_link_local()
+                    && !ip.is_unspecified()
+                    && !ip.is_broadcast()
+                    && !out.contains(&ip)
+                {
+                    out.push(ip);
+                }
             }
         }
     }
+    if out.is_empty() {
+        if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") {
+            if sock.connect("8.8.8.8:80").is_ok() {
+                if let Ok(std::net::SocketAddr::V4(addr)) = sock.local_addr() {
+                    let ip = *addr.ip();
+                    if !ip.is_loopback() && !ip.is_unspecified() {
+                        out.push(ip);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Linux `/proc/net/route` 中直连的 IPv4 子网（网络地址 + 前缀长度）。
+fn local_route_subnets() -> Vec<(Ipv4Addr, u8)> {
+    let mut out: Vec<(Ipv4Addr, u8)> = Vec::new();
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(text) = std::fs::read_to_string("/proc/net/route") {
+            for line in text.lines().skip(1) {
+                let fields: Vec<&str> = line.split_whitespace().collect();
+                if fields.len() < 8 {
+                    continue;
+                }
+                let flags = u32::from_str_radix(fields[3], 16).unwrap_or(0);
+                // RTF_UP 且为直连路由（Gateway == 0.0.0.0）
+                if flags & 0x1 == 0 || fields[2] != "00000000" {
+                    continue;
+                }
+                let Ok(dest_raw) = u32::from_str_radix(fields[1], 16) else { continue };
+                let Ok(mask_raw) = u32::from_str_radix(fields[7], 16) else { continue };
+                let mask = u32::from(Ipv4Addr::from(mask_raw.swap_bytes()));
+                if mask == 0 {
+                    continue;
+                }
+                let network = Ipv4Addr::from(dest_raw.swap_bytes() & mask);
+                if network.is_loopback()
+                    || network.is_link_local()
+                    || network.is_multicast()
+                    || network.is_broadcast()
+                {
+                    continue;
+                }
+                let prefix = mask.leading_ones() as u8;
+                if !out.contains(&(network, prefix)) {
+                    out.push((network, prefix));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 本机各网卡所在 `/24` 网段的定向广播地址与单播地址（UDP 7000），外加受限广播与本机回环。
+///
+/// 覆盖多网卡、路由隔离（全局 `255.255.255.255` 被丢弃）等场景；单播用于某些屏蔽广播但允许单播的网络。
+pub fn local_scan_targets() -> Vec<SocketAddr> {
+    let port = wire::DEFAULT_PORT;
+    let mut out: Vec<SocketAddr> = Vec::new();
+    let mut push = |ip: Ipv4Addr| {
+        let sa = SocketAddr::new(IpAddr::V4(ip), port);
+        if !out.contains(&sa) {
+            out.push(sa);
+        }
+    };
+    push(Ipv4Addr::BROADCAST);
+    push(Ipv4Addr::LOCALHOST);
+    for ip in local_ipv4_addrs() {
+        let [a, b, c, d] = ip.octets();
+        push(Ipv4Addr::new(a, b, c, 255));
+        for h in 1..=254u8 {
+            if h != d {
+                push(Ipv4Addr::new(a, b, c, h));
+            }
+        }
+    }
+    for (network, prefix) in local_route_subnets() {
+        if prefix <= 30 {
+            let broadcast = Ipv4Addr::from(u32::from(network) | !prefix_mask(prefix));
+            push(broadcast);
+        }
+    }
+    out
+}
+
+fn parse_cidr_targets(part: &str) -> Result<Vec<SocketAddr>, GreeError> {
+    let Some((addr_s, prefix_s)) = part.split_once('/') else {
+        return Err(GreeError::Invalid(format!(
+            "invalid CIDR scan target `{part}` (expected `a.b.c.d/prefix`)"
+        )));
+    };
+    let ip: Ipv4Addr = addr_s.trim().parse().map_err(|_| {
+        GreeError::Invalid(format!(
+            "invalid scan target `{part}` (expected IPv4 `ip`, `ip:port`, or CIDR `a.b.c.d/prefix`)"
+        ))
+    })?;
+    let prefix: u8 = prefix_s.trim().parse().map_err(|_| {
+        GreeError::Invalid(format!("invalid CIDR prefix in scan target `{part}`"))
+    })?;
+    if prefix > 32 {
+        return Err(GreeError::Invalid(format!(
+            "invalid CIDR prefix /{prefix} in scan target `{part}` (must be 0..=32)"
+        )));
+    }
+    let mask = prefix_mask(prefix);
+    let network = u32::from(ip) & mask;
+    let broadcast = network | !mask;
+    let mut out: Vec<SocketAddr> = Vec::new();
+    if prefix == 32 {
+        out.push(SocketAddr::new(IpAddr::V4(Ipv4Addr::from(network)), wire::DEFAULT_PORT));
+        return Ok(out);
+    }
+    let host_count: u64 = if prefix >= 31 {
+        2
+    } else {
+        (1u64 << (32 - prefix)) - 2
+    };
+    if host_count > 1024 {
+        return Err(GreeError::Invalid(format!(
+            "CIDR scan target `{part}` is too large (max /22, 1024 hosts)"
+        )));
+    }
+    if prefix <= 30 {
+        // 定向广播优先，随后是网段内所有单播主机地址。
+        out.push(SocketAddr::new(
+            IpAddr::V4(Ipv4Addr::from(broadcast)),
+            wire::DEFAULT_PORT,
+        ));
+        for host in (network + 1)..broadcast {
+            out.push(SocketAddr::new(
+                IpAddr::V4(Ipv4Addr::from(host)),
+                wire::DEFAULT_PORT,
+            ));
+        }
+    } else {
+        for host in network..=broadcast {
+            out.push(SocketAddr::new(
+                IpAddr::V4(Ipv4Addr::from(host)),
+                wire::DEFAULT_PORT,
+            ));
+        }
+    }
     Ok(out)
+}
+
+/// 解析用户传入的扫描目标：支持单 IP、`ip:port`、CIDR（如 `192.168.1.0/24`），逗号分隔多个。
+///
+/// CIDR 会展开为“定向广播地址 + 网段内单播地址”；单网段最多 /22（1024 台主机）。
+pub fn expand_scan_spec(spec: &str) -> Result<Vec<SocketAddr>, GreeError> {
+    let mut out: Vec<SocketAddr> = Vec::new();
+    for part in spec.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        if part.contains('/') {
+            for sa in parse_cidr_targets(part)? {
+                if !out.contains(&sa) {
+                    out.push(sa);
+                }
+            }
+            continue;
+        }
+        let sa = if let Ok(sa) = part.parse::<SocketAddr>() {
+            sa
+        } else if let Ok(ip) = part.parse::<IpAddr>() {
+            SocketAddr::new(ip, wire::DEFAULT_PORT)
+        } else {
+            return Err(GreeError::Invalid(format!(
+                "invalid scan target `{part}` (expected `ip`, `ip:port`, or CIDR `a.b.c.d/prefix`, multiple targets separated by `,`)"
+            )));
+        };
+        if !out.contains(&sa) {
+            out.push(sa);
+        }
+    }
+    if out.is_empty() {
+        return Err(GreeError::Invalid("empty scan target list".into()));
+    }
+    Ok(out)
+}
+
+fn parse_targets(broadcast_addr: Option<&str>) -> Result<Vec<SocketAddr>, GreeError> {
+    match broadcast_addr {
+        None => Ok(local_scan_targets()),
+        Some(spec) => expand_scan_spec(spec),
+    }
 }
 
 fn is_wsl() -> bool {
@@ -145,7 +341,23 @@ fn is_wsl() -> bool {
 /// WSL NAT 下收不到物理网卡的 UDP 广播，改由 Windows 宿主向各网卡定向广播并对 `/24` 网段做单播探测。
 /// 回包由 Rust 侧按正常协议解析（解密/校验都在 `parse_scan_reply` 完成）。
 pub fn scan_via_windows_host(timeout: Duration) -> Result<Vec<DiscoveredGree>, GreeError> {
+    scan_via_windows_host_targets(timeout, &[])
+}
+
+/// 同 [`scan_via_windows_host`]，但额外向指定目标发送探测（用于显式网段/单 IP，经宿主网络栈发出）。
+pub fn scan_via_windows_host_targets(
+    timeout: Duration,
+    extra_targets: &[SocketAddr],
+) -> Result<Vec<DiscoveredGree>, GreeError> {
     let timeout_ms = timeout.as_millis().max(500);
+    let extra_ips: Vec<String> = extra_targets
+        .iter()
+        .filter_map(|sa| match sa.ip() {
+            IpAddr::V4(ip) => Some(format!("'{ip}'")),
+            IpAddr::V6(_) => None,
+        })
+        .collect();
+    let extra_ps = format!("@({})", extra_ips.join(","));
     let script = r#"$ErrorActionPreference='Stop'
 $msg=[System.Text.Encoding]::ASCII.GetBytes('{"t":"scan"}')
 $u=New-Object System.Net.Sockets.UdpClient
@@ -156,9 +368,12 @@ foreach($a in Get-NetIPAddress -AddressFamily IPv4){ if($a.IPAddress -like '127.
 if(-not $targets.Contains('255.255.255.255')){$targets.Add('255.255.255.255')}
 foreach($t in $targets){ try{$ep=New-Object System.Net.IPEndPoint([System.Net.IPAddress]::Parse($t),7000);[void]$u.Send($msg,$msg.Length,$ep)}catch{} }
 foreach($a in Get-NetIPAddress -AddressFamily IPv4){ if([int]$a.PrefixLength -ne 24){continue}; $ip=[System.Net.IPAddress]::Parse($a.IPAddress).GetAddressBytes(); if($ip[0] -eq 127 -or ($ip[0] -eq 169 -and $ip[1] -eq 254)){continue}; $net="$($ip[0]).$($ip[1]).$($ip[2])."; foreach($h in 1..254){ if($h -eq [int]$ip[3]){continue}; $t=$net+$h; try{$ep=New-Object System.Net.IPEndPoint([System.Net.IPAddress]::Parse($t),7000);[void]$u.Send($msg,$msg.Length,$ep)}catch{} } }
+foreach($t in __EXTRA_TARGETS__){ try{$ep=New-Object System.Net.IPEndPoint([System.Net.IPAddress]::Parse($t),7000);[void]$u.Send($msg,$msg.Length,$ep)}catch{} }
 $deadline=(Get-Date).AddMilliseconds(__TIMEOUT_MS__); $remote=New-Object System.Net.IPEndPoint([System.Net.IPAddress]::Any,0)
 while((Get-Date) -lt $deadline){ try{$r=$u.Receive([ref]$remote);$hex=([BitConverter]::ToString($r)) -replace '-','';Write-Output ("FOUND|"+$remote.Address.ToString()+"|"+$remote.Port+"|"+$hex)}catch{Start-Sleep -Milliseconds 40} }
-"#.replace("__TIMEOUT_MS__", &timeout_ms.to_string());
+"#
+    .replace("__TIMEOUT_MS__", &timeout_ms.to_string())
+    .replace("__EXTRA_TARGETS__", &extra_ps);
     let utf16: Vec<u8> = script.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
     let encoded = base64::engine::general_purpose::STANDARD.encode(utf16);
     let output = std::process::Command::new("powershell.exe")
@@ -216,6 +431,7 @@ pub async fn scan(
             "scan timeout must be greater than zero".into(),
         ));
     }
+    let explicit = broadcast_addr.is_some();
     if broadcast_addr.is_none() && is_wsl() {
         match tokio::task::spawn_blocking(move || scan_via_windows_host(timeout)).await {
             Ok(Ok(found)) if !found.is_empty() => return Ok(found),
@@ -224,12 +440,35 @@ pub async fn scan(
             Err(e) => tracing::debug!(error = %e, "dwell-gree: Windows 宿主扫描任务异常，回退本机广播"),
         }
     }
-    let targets = parse_targets(broadcast_addr)?;
+    let targets = if explicit {
+        parse_targets(broadcast_addr)?
+    } else {
+        parse_targets(None)?
+    };
+    scan_targets(timeout, &targets).await
+}
+
+/// 向给定的 UDP 目标发送扫描并收集在 `timeout` 内响应的设备。
+///
+/// 供上层 API 组合“本机各网卡 /24 + 用户指定 CIDR/单 IP”目标；`targets` 为空或 timeout 为 0 返回
+/// [`GreeError::Invalid`]。其余语义与 [`scan`] 一致（去重、超时提示、发送全失败返回 Io）。
+pub async fn scan_targets(
+    timeout: Duration,
+    targets: &[SocketAddr],
+) -> Result<Vec<DiscoveredGree>, GreeError> {
+    if timeout.is_zero() {
+        return Err(GreeError::Invalid(
+            "scan timeout must be greater than zero".into(),
+        ));
+    }
+    if targets.is_empty() {
+        return Err(GreeError::Invalid("empty scan target list".into()));
+    }
     let socket = UdpSocket::bind(("0.0.0.0", 0)).await?;
     socket.set_broadcast(true)?;
     let mut sent_any = false;
     let mut last_send_err: Option<std::io::Error> = None;
-    for target in &targets {
+    for target in targets {
         match socket.send_to(SCAN_REQUEST, target).await {
             Ok(_) => sent_any = true,
             Err(e) => {
@@ -412,5 +651,88 @@ mod tests {
         let found = scan(Duration::from_secs(4), None).await.unwrap();
         println!("{found:#?}");
         assert!(!found.is_empty(), "未发现格力设备");
+    }
+
+    #[test]
+    fn expand_scan_spec_handles_cidr_single_ip_and_port() {
+        let cidr = expand_scan_spec("192.168.1.0/24").expect("valid /24");
+        assert_eq!(cidr.len(), 255, "/24 should expand to broadcast + 254 hosts");
+        assert!(cidr.contains(&"192.168.1.255:7000".parse().unwrap()));
+        assert!(cidr.contains(&"192.168.1.1:7000".parse().unwrap()));
+        assert!(cidr.contains(&"192.168.1.254:7000".parse().unwrap()));
+        assert!(!cidr.contains(&"192.168.1.0:7000".parse().unwrap()));
+
+        let single = expand_scan_spec("192.168.1.50").expect("single ip");
+        assert_eq!(single, vec!["192.168.1.50:7000".parse().unwrap()]);
+
+        let with_port = expand_scan_spec("192.168.1.50:7001").expect("ip:port");
+        assert_eq!(with_port, vec!["192.168.1.50:7001".parse().unwrap()]);
+
+        let multi = expand_scan_spec("192.168.1.50, 10.0.0.0/32").expect("multi");
+        assert_eq!(multi.len(), 2);
+        assert!(multi.contains(&"10.0.0.0:7000".parse().unwrap()));
+
+        assert!(matches!(
+            expand_scan_spec("192.168.0.0/16"),
+            Err(GreeError::Invalid(_))
+        ));
+        assert!(matches!(
+            expand_scan_spec("192.168.1.0/33"),
+            Err(GreeError::Invalid(_))
+        ));
+        assert!(matches!(
+            expand_scan_spec("not-an-ip"),
+            Err(GreeError::Invalid(_))
+        ));
+        assert!(matches!(
+            expand_scan_spec(" , "),
+            Err(GreeError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn local_scan_targets_include_broadcasts_and_unicast() {
+        let targets = local_scan_targets();
+        assert!(targets.contains(&"255.255.255.255:7000".parse().unwrap()));
+        assert!(targets.contains(&"127.0.0.1:7000".parse().unwrap()));
+        for ip in local_ipv4_addrs() {
+            let o = ip.octets();
+            let directed: SocketAddr = format!("{}.{}.{}.255:7000", o[0], o[1], o[2]).parse().unwrap();
+            assert!(targets.contains(&directed), "missing directed broadcast {directed}");
+            let host: SocketAddr = SocketAddr::from((Ipv4Addr::new(o[0], o[1], o[2], 1), 7000));
+            assert!(targets.contains(&host), "missing unicast probe {host}");
+        }
+        // 去重
+        let mut sorted = targets.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), targets.len());
+    }
+
+    #[tokio::test]
+    async fn scan_targets_unicast_finds_local_mock() {
+        use crate::encryption::GreeEncryption;
+        use crate::mock::{MockGree, MockGreeDevice};
+        let mock = MockGree::start(vec![MockGreeDevice::new("a1b2c3d4e5f6", GreeEncryption::V1)])
+            .await
+            .expect("mock start");
+        let found = scan_targets(Duration::from_millis(800), &[mock.addr()])
+            .await
+            .expect("scan_targets");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].mac, "a1b2c3d4e5f6");
+        assert_eq!(found[0].port, mock.port());
+    }
+
+    #[tokio::test]
+    async fn scan_targets_validates_arguments() {
+        assert!(matches!(
+            scan_targets(Duration::ZERO, &["127.0.0.1:1".parse().unwrap()]).await,
+            Err(GreeError::Invalid(_))
+        ));
+        assert!(matches!(
+            scan_targets(Duration::from_millis(50), &[]).await,
+            Err(GreeError::Invalid(_))
+        ));
     }
 }

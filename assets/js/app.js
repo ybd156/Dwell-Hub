@@ -476,18 +476,61 @@
   /* ---------------- 交互动作 ---------------- */
   function curDevice() { return QJ.getDevice(current.param); }
   /* 添加摄像头表单：切换协议 / 搜索设备后重绘弹层时，保留已填内容 */
-  var LCAM_FIELDS = ['lcam-name', 'lcam-name-custom', 'lcam-room', 'lcam-room-custom', 'lcam-host', 'lcam-port', 'lcam-user', 'lcam-pass', 'lcam-onvif-path', 'lcam-rtsp', 'lcam-snap', 'lcam-gb-id', 'lcam-gb-pass', 'lcam-gb-channel', 'lcam-gb-ip', 'lcam-gb-sip'];
+  var LCAM_FIELDS = ['lcam-name', 'lcam-name-custom', 'lcam-room', 'lcam-room-custom', 'lcam-host', 'lcam-port', 'lcam-user', 'lcam-pass', 'lcam-onvif-path', 'lcam-onvif-rtsp', 'lcam-onvif-snap', 'lcam-rtsp', 'lcam-snap', 'lcam-gb-id', 'lcam-gb-pass', 'lcam-gb-channel', 'lcam-gb-domain', 'lcam-gb-ip', 'lcam-gb-sip', 'lcam-gb-rtp', 'lcam-record'];
   function lcamDraft() {
     var o = {};
-    LCAM_FIELDS.forEach(function (f) { var el = document.getElementById(f); if (el) o[f] = el.value; });
+    LCAM_FIELDS.forEach(function (f) {
+      var el = document.getElementById(f);
+      if (!el) return;
+      o[f] = el.type === 'checkbox' ? (el.checked ? '1' : '') : el.value;
+    });
+    var st = document.querySelector('input[name="lcam-stream"]:checked');
+    if (st) o.__stream = st.value;
+    var adv = document.querySelector('.lcam-adv');
+    if (adv) o.__adv = adv.open ? '1' : '';
     return o;
   }
+  function lcamSyncStreams() {
+    Array.prototype.forEach.call(document.querySelectorAll('.lcam-stream-opt'), function (lb) {
+      var inp = lb.querySelector('input');
+      lb.classList.toggle('active', !!(inp && inp.checked));
+    });
+  }
   function lcamRestore(o) {
-    Object.keys(o || {}).forEach(function (f) { var el = document.getElementById(f); if (el) el.value = o[f]; });
+    o = o || {};
+    Object.keys(o).forEach(function (f) {
+      if (f.indexOf('__') === 0) return;
+      var el = document.getElementById(f);
+      if (!el) return;
+      if (el.type === 'checkbox') el.checked = o[f] === '1';
+      else el.value = o[f];
+    });
     ['lcam-name', 'lcam-room'].forEach(function (id) {
       var sel = document.getElementById(id), custom = document.getElementById(id + '-custom');
       if (sel && custom) custom.hidden = sel.value !== '__custom';
     });
+    if (o.__stream !== undefined) {
+      Array.prototype.forEach.call(document.querySelectorAll('input[name="lcam-stream"]'), function (r) { r.checked = r.value === o.__stream; });
+      lcamSyncStreams();
+    }
+    var adv = document.querySelector('.lcam-adv');
+    if (adv && o.__adv !== undefined) adv.open = o.__adv === '1';
+  }
+  // 不同协议各有专属字段：切换协议时先按协议缓存草稿，切回时恢复
+  function lcamMerge(base, extra) {
+    var o = {};
+    Object.keys(base || {}).forEach(function (k) { o[k] = base[k]; });
+    Object.keys(extra || {}).forEach(function (k) { o[k] = extra[k]; });
+    return o;
+  }
+  function lcamClearFieldError(el) {
+    if (!el || !el.closest) return;
+    var wrap = el.closest('.lcam-field');
+    if (!wrap) return;
+    el.classList.remove('lcam-invalid');
+    el.removeAttribute('aria-invalid');
+    var err = wrap.querySelector('.lcam-err');
+    if (err && err.parentNode) err.parentNode.removeChild(err);
   }
   /* 自动/手动搜索局域网 ONVIF 设备；silent=true 用于打开表单或切到 ONVIF 时的自动探查 */
   function startLcamDiscover(silent) {
@@ -500,7 +543,7 @@
       QJS.lcamDiscovering = false;
       QJ.camLive.setFound(res && res.ok ? (res.list || []) : null);
       if (sheetKind !== 'lcam') return;
-      var cur = document.querySelector('.lcam-proto .active');
+      var cur = document.querySelector('.lcam-proto-card.active');
       if (!cur || cur.getAttribute('data-proto') !== 'onvif') return;
       var d = lcamDraft();
       openSheet(QJ.camLive.addSheet(), 'lcam');
@@ -870,6 +913,7 @@
       /* --- 实时摄像头（真机） --- */
       case 'lcam-add': {
         if (!liveNow() || !QJ.camLive) { toast('演示模式不接入真实摄像头'); break; }
+        QJS.lcamCache = {};
         QJ.camLive.resetForm(); QJ.camLive.proto('onvif');
         openSheet(QJ.camLive.addSheet(), 'lcam');
         QJ.camLive.loadGb();
@@ -880,9 +924,13 @@
         var cp = el.getAttribute('data-proto');
         if (!cp || !QJ.camLive) break;
         var draft = lcamDraft();
+        var curCard = document.querySelector('.lcam-proto-card.active');
+        var curProto = curCard ? curCard.getAttribute('data-proto') : '';
+        QJS.lcamCache = QJS.lcamCache || {};
+        if (curProto) QJS.lcamCache[curProto] = draft;
         QJ.camLive.proto(cp);
         openSheet(QJ.camLive.addSheet(), 'lcam');
-        lcamRestore(draft);
+        lcamRestore(lcamMerge(QJS.lcamCache[cp], draft));
         if (cp === 'gb28181') QJ.camLive.loadGb();
         if (cp === 'onvif') startLcamDiscover(true);
         break;
@@ -891,11 +939,31 @@
         startLcamDiscover(false);
         break;
       }
+      case 'lcam-edit': {
+        if (!QJ.camLive) break;
+        var ec = QJ.camLive.camById(el.getAttribute('data-id'));
+        if (!ec) { toast('没有找到这个摄像头', true); break; }
+        QJS.lcamCache = {};
+        QJ.camLive.edit(ec);
+        openSheet(QJ.camLive.addSheet(), 'lcam');
+        QJ.camLive.prefill();
+        if (ec.protocol === 'gb28181') QJ.camLive.loadGb();
+        break;
+      }
       case 'lcam-pick': {
         var pip = el.getAttribute('data-ip');
         var hin = document.getElementById('lcam-host');
         if (!pip || !hin) break;
         hin.value = pip;
+        lcamClearFieldError(hin);
+        var xaddr = el.getAttribute('data-xaddr') || '';
+        var xm = /^https?:\/\/([^\/:]+)(?::(\d+))?(\/.*)?$/i.exec(xaddr);
+        if (xm) {
+          var pin = document.getElementById('lcam-port');
+          if (pin && !pin.value && xm[2] && xm[2] !== '80') pin.value = xm[2];
+          var oin = document.getElementById('lcam-onvif-path');
+          if (oin && !oin.value && xm[3] && xm[3] !== '/onvif/device_service') oin.value = xm[3];
+        }
         toast('已填入 ' + pip + '，补上账号密码后保存');
         var nin = document.getElementById('lcam-name');
         if (nin && !nin.value) nin.focus();
@@ -905,10 +973,15 @@
         if (!QJ.camLive) break;
         QJ.camLive.save().then(function (res) {
           if (!res) return;
-          if (!res.ok) { toast((res.invalid ? '' : '添加失败：') + res.message, true); return; }
+          if (!res.ok) {
+            if (res.invalid) { QJ.camLive.showErrors(res.field, res.message); return; }
+            toast((res.edited ? '保存失败：' : '添加失败：') + res.message, true);
+            return;
+          }
           closeSheet();
           var cam = res.camera || {};
-          toast(cam.online ? '已添加「' + cam.name + '」· 在线' : '已保存「' + cam.name + '」，但暂未连上：' + (cam.last_error || '设备无响应'), !cam.online);
+          var verb = res.edited ? '已保存' : '已添加';
+          toast(cam.online ? verb + '「' + cam.name + '」· 在线' : verb + '「' + cam.name + '」，但暂未连上：' + (cam.last_error || '设备无响应'), !cam.online);
           go('#/camera/' + encodeURIComponent(cam.id));
         });
         break;
@@ -1197,7 +1270,10 @@
   });
   document.addEventListener('change', function (e) {
     var t = e.target;
-    if (!t || !t.id) return;
+    if (!t) return;
+    if (t.name === 'lcam-stream') { lcamSyncStreams(); return; }
+    if (!t.id) return;
+    lcamClearFieldError(t);
     if (t.id === 'lcam-name' || t.id === 'lcam-room') {
       var custom = document.getElementById(t.id + '-custom');
       if (!custom) return;

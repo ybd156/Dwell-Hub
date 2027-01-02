@@ -17,4 +17,7 @@ pub mod mock;
 pub mod protocol;
 
 pub use adapter::{MideaAdapter, MideaConfig, MideaDeviceConfig, MideaKind, TLS_UNSUPPORTED_MSG};
-pub use discover::{discover, DiscoveredDevice};
+pub use discover::{
+    discover, discover_targets, discover_via_windows_host_targets, expand_scan_targets, local_broadcast_targets, local_scan_targets,
+    DiscoveredDevice,
+};

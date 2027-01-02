@@ -85,7 +85,7 @@ cargo build -p dwelld
 | PUT | `/app/security {"mode":"home"\|"away"\|"disarm"}` | 切换安防模式，并生成一条安防事件消息 |
 | POST | `/app/messages/read {"id":"…"}` 或 `{}` | 单条或全部标记已读（不存在的 id 返回 404） |
 | DELETE | `/app/messages` | 清空全部消息 |
-| GET · POST | `/cameras` | 已接入摄像头列表 / 新增或更新（`protocol`：`onvif` · `rtsp` · `gb28181`；`id` 留空自动生成 `cam-xxxxxxxx`）。保存即返回 `CameraInfo`，设备暂时连不上时仍保存成功，`online=false` 且 `last_error` 写明原因 |
+| GET · POST | `/cameras` | 已接入摄像头列表 / 新增或更新（`protocol`：`onvif` · `rtsp` · `gb28181`；`id` 留空自动生成 `cam-xxxxxxxx`，带 `id` 为更新已有摄像头，密码留空沿用旧值）。`CameraInfo` 额外返回 `profiles[]`、`profile_token`、`record`、`snapshot_url`、`rtsp_url`（密码脱敏）、`onvif_path`、`username`、`gb{…}`；`profile_token` 支持 `auto` / `main` / `sub` 或具体 ONVIF profile token。保存即返回 `CameraInfo`，设备暂时连不上时仍保存成功，`online=false` 且 `last_error` 写明原因 |
 | DELETE | `/cameras/{id}` | 移除摄像头并停止其预览任务 |
 | POST | `/cameras/{id}/refresh` | 重新探测设备信息、取流/抓图地址与在线状态 |
 | GET | `/cameras/discover?timeout_ms=3500` | ONVIF WS-Discovery 局域网搜索（UDP 组播 239.255.255.250:3702），返回候选设备列表 |
@@ -147,6 +147,7 @@ cargo build -p dwelld
   - `POST /api/v1/accounts/xiaomi/oauth/start`：请求体 `{}`，返回 `{auth_url, state, flow_id, expires_in}`；`POST /api/v1/accounts/xiaomi/oauth/complete`：`{flow_id, code, state?, hub_ip?}`，`code` 可传纯 code 或完整回调 URL（必须与发起时的 state 一致，flow 15 分钟过期且只能消费一次）。
   - `POST /api/v1/accounts/{ecosystem}/renew`：`{force?:bool}`，立即续期小米访问令牌与客户端证书（格力/美的则用 vault 中保存的密码重新登录刷新本地密钥）。
   - `GET /api/v1/accounts`：已绑定生态、账号名（小米显示昵称，格力/美的脱敏为 `100****1234` 这类形式）、设备总数/已连接数、`status`（`active` / `needs_setup` / `needs_reauth`）、`renewable` / `auto_renew` / `last_renewed_at` / `expires_at` / `cert_expires_at` / `renew_error` 与说明。
+  - `GET /api/v1/accounts/{eco}/discover?subnet=...&timeout_ms=...`：格力/美的局域网发现（`eco` 为 `gree` 或 `midea`）。不传 `subnet` 时扫描本机各网卡所在 /24 的定向广播与单播（WSL 同时经 Windows 宿主）；`subnet` 可传逗号分隔的 CIDR 或单 IP（上限 /22）。返回 `{ok,list:[{ip,port,mac,device_id,name,model,kind,encryption_hint,…}],scanned,warnings}`。绑定与补 IP 时 `ip` 留空会自动发现并匹配云端设备。
   - `POST /api/v1/accounts/bind`：绑定格力+ / 美的美居。请求字段：`ecosystem`（`gree` | `midea`）、`account`、`password`、`region`（默认 `cn`）、`auto_renew`（是否把密码加密保存用于自动续期）、`addresses`（可选，元素含 `device_id`（形如 `gree:<mac>`）、`ip`、`port`）。中枢用账号登录云、拉取家庭/设备/本地密钥，密钥写入 SQLite 加密 vault（`account:gree:key:*`、`account:midea:token:*` / `account:midea:key:*`）。**默认不保存账号密码**；仅当 `auto_renew:true` 时把密码加密写入 vault 以便到期前自动重新登录刷新本地密钥，不勾选则删除已存密码。成功后就地挂载适配器，无需重启。重启时按已保存的绑定与密钥自动恢复适配器。
   - 美的与格力绑定都会自动做局域网发现，无需手填 IP：本机（含 WSL）先发 UDP 广播/扫描；WSL NAT 收不到物理局域网广播时，自动改由 Windows 宿主 `powershell.exe` 向各网卡定向广播并对 `/24` 网段做单播探测（美的 UDP 6445/20086，格力 UDP 7000），再按应答里的设备 ID/MAC 匹配云端设备。局域网内应答的设备会被发现并接入，未应答的设备留在 `pending_devices`；只要至少 1 台就绪就会挂载适配器，不再因单台离线阻塞全部设备；离线设备重新上线后目前需重新绑定/重启中枢（适配器不支持热加设备）。美的再次提交且密码留空时复用 vault 密钥，不重新登录云；格力重新提交需再次填密码登录云账号。密码只在请求内存中使用，成功后前端即清空。
   - 格力云地址可用 `DWELL_GREE_API_BASE`、小米云地址可用 `DWELL_XIAOMI_*_BASE` 指向自建代理或本地模拟云（集成测试用）；美的云地址目前固定在代码中。小米仍保留配置段手写证书的旧方式，但推荐用 App 内 OAuth 绑定（可自动续期）。
@@ -164,7 +165,7 @@ cargo build -p dwelld
 
 ```bash
 cd hub && source ./env.sh
-cargo test --workspace                                   # 324 passed, 0 failed, 2 ignored
+cargo test --workspace                                   # 348 passed, 0 failed, 2 ignored
 cargo clippy --workspace --all-targets -- -D warnings    # 0 警告
 cargo build --release -p dwelld
 node scripts/e2e-sim.mjs target/release/dwelld            # 模拟家居端到端验收，报告写入 target/e2e-sim-report.json
@@ -174,7 +175,7 @@ node scripts/e2e-sim.mjs target/release/dwelld            # 模拟家居端到�
 
 | 指标 | 结果 |
 |---|---|
-| `cargo test --workspace` | **324 passed / 0 failed / 2 ignored**（含应用层持久化、场景执行、自动化边沿/定时、安防消息、并发读、账号绑定、摄像头等回归；2 项 ignored 为需外部环境的用例） |
+| `cargo test --workspace` | **348 passed / 0 failed / 2 ignored**（含应用层持久化、场景执行、自动化边沿/定时、安防消息、并发读、账号绑定、摄像头等回归；2 项 ignored 为需外部环境的用例） |
 | `cargo clippy --workspace --all-targets -- -D warnings` | 0 警告 |
 | e2e（模拟家居） | **39 / 39 通过** |
 | 命令往返延迟（release 构建，回环，每生态串行 30 次共 90 次） | 米家 P50 43.9 ms / P95 44.5 ms；美的 P50 0.6 ms / P95 1.2 ms；格力 P50 0.5 ms / P95 0.6 ms；整体 P50 0.6 ms / P95 44.4 ms / max 44.5 ms（目标 < 150 ms） |

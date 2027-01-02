@@ -43,12 +43,14 @@ use tower_http::services::{ServeDir, ServeFile};
 
 pub use auth::{AccessBody, AccessView, AuthMe, Identity, MemberPolicy};
 pub use backend::{
-    AccountBindingView, AccountSyncResult, AttachDeviceRequest, BindAccountRequest, BindAccountResult, CloudDeviceView, DeviceAddress, HubBackend,
-    OAuthCompleteRequest, OAuthStartRequest, OAuthStartView, PendingDevice,
+    AccountBindingView, AccountDiscoverRequest, AccountDiscoverResult, AccountSyncResult,
+    AttachDeviceRequest, BindAccountRequest, BindAccountResult, CloudDeviceView, DeviceAddress,
+    DiscoveredAccountDevice, HubBackend, OAuthCompleteRequest, OAuthStartRequest, OAuthStartView,
+    PendingDevice,
 };
 pub use dwell_camera::{
-    CameraConfig, CameraError, CameraEvent, CameraEventKind, CameraInfo, DiscoveredCamera, GbChannel,
-    GbConfig, GbPlatformInfo, LiveMsg, LiveSubscription, Protocol, PtzCommand, PtzPreset,
+    CameraConfig, CameraError, CameraEvent, CameraEventKind, CameraInfo, CameraProfileView, DiscoveredCamera, GbConfigView,
+    GbChannel, GbConfig, GbPlatformInfo, LiveMsg, LiveSubscription, Protocol, PtzCommand, PtzPreset,
     RecordingSegment, TalkSession,
 };
 pub use config::{ApiConfig, GatewayConfig};
@@ -198,6 +200,7 @@ fn build_router(
         .route("/accounts/{eco}/renew", post(rest::renew_account))
         .route("/accounts/{eco}/sync", post(rest::sync_account))
         .route("/accounts/{eco}/attach", post(rest::attach_account_device))
+        .route("/accounts/{eco}/discover", get(rest::discover_account_devices))
         .route("/accounts/xiaomi/oauth/start", post(rest::start_xiaomi_oauth))
         .route("/accounts/xiaomi/oauth/go", get(rest::xiaomi_oauth_go))
         .route("/accounts/xiaomi/oauth/complete", post(rest::complete_xiaomi_oauth))

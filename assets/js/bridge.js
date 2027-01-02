@@ -114,23 +114,57 @@
     if (/卫生间|浴室|厕所/.test(name)) return 8;
     return 20;
   }
+  // 房间名归一化：NFKC 统一全/半角（如 ＡＢＣ→ABC、全角空格→半角），去零宽字符，折叠空白并去首尾。
+  function normalizeRoomName(name) {
+    var s = name == null ? '' : String(name);
+    if (typeof s.normalize === 'function') s = s.normalize('NFKC');
+    return s.replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
+  }
+  // 合并比较用的名称 key：忽略大小写与全部空白（"客 厅" 与 "客厅" 视为同名）。
+  function roomNameKey(name) {
+    return normalizeRoomName(name).replace(/\s+/g, '').toLowerCase();
+  }
+  function hexKey(str) {
+    var out = '';
+    for (var i = 0; i < str.length; i++) out += ('0000' + str.charCodeAt(i).toString(16)).slice(-4);
+    return out;
+  }
+  function presetById(id) {
+    for (var i = 0; i < ROOM_PRESETS.length; i++) if (ROOM_PRESETS[i].id === id) return ROOM_PRESETS[i];
+    return null;
+  }
+  function presetByName(name) {
+    var k = roomNameKey(name);
+    if (!k) return null;
+    for (var i = 0; i < ROOM_PRESETS.length; i++) if (roomNameKey(ROOM_PRESETS[i].name) === k) return ROOM_PRESETS[i];
+    return null;
+  }
   // 按后端快照里的 room_id / room_name 重建 QJ.ROOMS（原地替换，保持其他模块持有的数组引用）。
+  // 多个生态可能各自返回同名房间（不同 room_id，例如米家与美的都有「客厅」）：
+  // 这里统一按规范化房间名合并成同一个 key —— 与预设同名的沿用预设 id（客厅→living），
+  // 其余用基于名称的稳定 key（live-name-<hex>），保证 QJ.ROOMS 不重复、每台设备都能映射回唯一房间。
   function syncLiveRooms(devices) {
     var byKey = {}, order = [];
     live.roomOf = {};
-    devices.forEach(function (b) {
+    (devices || []).forEach(function (b) {
       if (!b || !b.id) return;
       var rid = b.room_id == null ? '' : String(b.room_id).trim();
-      var rname = b.room_name == null ? '' : String(b.room_name).trim();
+      var rname = normalizeRoomName(b.room_name);
       var key, name;
-      if (rid && rname) { key = 'live-' + rid.replace(/[^a-zA-Z0-9_-]/g, '_'); name = rname; }
-      else if (rname) { key = 'live-name-' + hexKey(rname); name = rname; }
-      else {
+      if (rname) {
+        var preset = presetByName(rname);
+        if (preset) { key = preset.id; name = preset.name; }
+        else if (/^(未分配房间|未知房间)$/.test(rname)) { key = 'unassigned'; name = '未分配房间'; }
+        else { key = 'live-name-' + hexKey(roomNameKey(rname)); name = rname; }
+      } else if (rid && presetById(rid)) {
+        // 只有 room_id 没有名称时，若正好是预设房间 id，仍归入该预设房间
+        var pr = presetById(rid);
+        key = pr.id; name = pr.name;
+      } else {
         // 模拟中枢没有房间字段：沿用 PROFILES 为模拟设备指定的房间；真机无房间归属则如实归入「未分配房间」。
         var profRoom = PROFILES[b.id] && PROFILES[b.id].room;
         if (profRoom) {
-          var d = null;
-          for (var j = 0; j < ROOM_PRESETS.length; j++) if (ROOM_PRESETS[j].id === profRoom) { d = ROOM_PRESETS[j]; break; }
+          var d = presetById(profRoom);
           key = profRoom; name = d ? d.name : profRoom;
         } else { key = 'unassigned'; name = '未分配房间'; }
       }
@@ -139,8 +173,7 @@
     });
     order.sort(function (a, b) { return roomRank(a.name) - roomRank(b.name) || a.name.localeCompare(b.name, 'zh'); });
     var rooms = order.map(function (r, i) {
-      var preset = null;
-      for (var j = 0; j < ROOM_PRESETS.length; j++) if (ROOM_PRESETS[j].id === r.key) { preset = ROOM_PRESETS[j]; break; }
+      var preset = presetById(r.key);
       if (preset) return { id: preset.id, name: preset.name, icon: preset.icon, tint: preset.tint, color: preset.color };
       var pal = r.key === 'unassigned' ? { tint: '#ECEAE3', color: '#6B746E' } : ROOM_PALETTE[i % ROOM_PALETTE.length];
       return { id: r.key, name: r.name, icon: r.key === 'unassigned' ? 'home-2' : roomIcon(r.name), tint: pal.tint, color: pal.color };
@@ -260,11 +293,16 @@
     var type = b.type;
     var room = prof.room;
     if (live.roomOf[b.id]) {
-      // 真实后端快照：以云端返回的房间为准（room_name 来自米家 gethome 的 roomlist）。
+      // 真实后端快照：以云端返回的房间为准（room_name 来自米家 gethome 的 roomlist），
+      // 已按规范化房间名合并，不同生态的同名房间会落到同一个房间 id。
       room = live.roomOf[b.id];
     } else if (!room) {
       room = 'living';
+      var rk = roomNameKey(b.room_name);
       for (var i = 0; i < QJ.ROOMS.length; i++) { if (QJ.ROOMS[i].id === b.room_id) { room = b.room_id; break; } }
+      if (room === 'living' && rk) {
+        for (var k = 0; k < QJ.ROOMS.length; k++) { if (roomNameKey(QJ.ROOMS[k].name) === rk) { room = QJ.ROOMS[k].id; break; } }
+      }
     }
     var icon = prof.icon || ICON_BY_TYPE[type] || 'cpu';
     var d = {
@@ -1253,6 +1291,11 @@
   };
 
   QJ.live = live;
+  // 供自测（tools/verify-room-merge.mjs）与排查使用的只读辅助入口
+  live.normalizeRoomName = normalizeRoomName;
+  live.roomNameKey = roomNameKey;
+  live.syncLiveRooms = syncLiveRooms;
+  live.mapBackend = mapBackend;
   QJ.apiUrl = apiUrl;
   QJ.appBase = APP_BASE;
   probe();

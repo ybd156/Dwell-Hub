@@ -180,6 +180,68 @@ pub struct AttachDeviceRequest {
     pub port: Option<u16>,
 }
 
+/// 账号生态局域网发现请求。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountDiscoverRequest {
+    /// 可选：额外扫描的 CIDR 或单 IP（如 `192.168.1.0/24`、`192.168.1.50`），逗号分隔多个；
+    /// 留空时只扫描本机各网卡网段（WSL 下沿用 Windows 宿主网卡）。
+    #[serde(default)]
+    pub subnet: Option<String>,
+    /// 扫描总超时（毫秒）；服务端默认 5000，上限 8000。
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+}
+
+/// 局域网发现到的一台可绑定设备（格力/美的）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiscoveredAccountDevice {
+    pub ip: String,
+    pub port: u16,
+    /// 格力为 12 位小写十六进制 MAC（无冒号）；美的为 12 位小写十六进制（有则返回）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mac: Option<String>,
+    /// 与云端设备标识对应的 ID：格力为 MAC，美的为 applianceId / device_id。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
+    /// 设备广播名或可读名称。
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// `ac` / `water_heater` / `gas_water_heater` / `unknown`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// 美的设备序列号。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sn: Option<String>,
+    /// 美的设备类型字节（如 `0xac` 空调）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_type: Option<u8>,
+    /// 美的 UDP 协议版本。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub udp_version: Option<u32>,
+    /// 美的 udp_version >= 4：走证书/ECDH 新传输层，当前经典适配器无法直连。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secure_transport: Option<bool>,
+    /// 格力加密版本提示（`V1`/`V2`）；仅作绑定参考。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encryption_hint: Option<String>,
+}
+
+/// 账号生态局域网发现结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountDiscoverResult {
+    /// 扫描流程是否正常完成（没有发现设备时仍为 `true`）。
+    pub ok: bool,
+    #[serde(default)]
+    pub list: Vec<DiscoveredAccountDevice>,
+    /// 本次实际扫描的本机网段（CIDR）与用户指定目标（单 IP 记为 `/32`）。
+    #[serde(default)]
+    pub scanned: Vec<String>,
+    /// 非致命提示（如未发现设备、WSL 宿主扫描回退等）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+}
+
 /// Hub 后端抽象。
 ///
 /// 实现者需保证：
@@ -406,6 +468,19 @@ pub trait HubBackend: Send + Sync + 'static {
     ) -> Result<BindAccountResult, AppError> {
         Err(AppError::Unsupported(
             "backend does not support attaching account devices".into(),
+        ))
+    }
+
+    /// 局域网发现可绑定的格力/美的设备（不依赖云登录）。
+    ///
+    /// 自动枚举本机接口网段；`req.subnet` 可追加 CIDR 或单 IP。总超时由实现限制（≤8s）。
+    async fn discover_account_devices(
+        &self,
+        _eco: &str,
+        _req: AccountDiscoverRequest,
+    ) -> Result<AccountDiscoverResult, AppError> {
+        Err(AppError::Unsupported(
+            "backend does not support account device discovery".into(),
         ))
     }
 

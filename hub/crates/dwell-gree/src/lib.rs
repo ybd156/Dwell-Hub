@@ -31,7 +31,10 @@ pub use adapter::{
     DEFAULT_RETRIES, PROTO,
 };
 pub use crypto::GreeError;
-pub use discovery::{normalize_mac, parse_scan_reply, scan, DiscoveredGree};
+pub use discovery::{
+    expand_scan_spec, local_scan_targets, normalize_mac, parse_scan_reply, scan, scan_targets,
+    scan_via_windows_host_targets, DiscoveredGree,
+};
 pub use encryption::{CipherVersion, EncryptedPack, GreeCipher, GreeEncryption};
 pub use mock::{MockCommand, MockGree, MockGreeDevice, MockState};
 pub use pack::{

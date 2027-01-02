@@ -81,3 +81,46 @@ async fn invalid_config_is_rejected() {
     assert!(matches!(mgr.add(cfg).await, Err(CameraError::Invalid(_))));
     assert!(mgr.infos().await.is_empty());
 }
+
+#[tokio::test]
+async fn update_keeps_credentials_and_echoes_config_view() {
+    let mgr = CameraManager::new();
+    let mut cfg = rtsp_offline("cam-upd");
+    cfg.username = Some("admin".to_string());
+    cfg.password = Some("secret".to_string());
+    cfg.rtsp_url = Some("rtsp://admin:secret@127.0.0.1:1/stream1".to_string());
+    cfg.record = true;
+    let info = mgr.add(cfg.clone()).await.unwrap();
+    assert_eq!(info.rtsp_url.as_deref(), Some("rtsp://admin:***@127.0.0.1:1/stream1"));
+    assert!(!format!("{info:?}").contains("secret"), "视图不应泄露密码");
+    assert!(info.record);
+    assert_eq!(info.snapshot_url.as_deref(), Some("http://127.0.0.1:1/snap.jpg"));
+    assert_eq!(info.onvif_path, None);
+
+    // 模拟编辑表单：不重填账号密码，回传脱敏后的 URL
+    let mut edit = cfg.clone();
+    edit.name = "改名".to_string();
+    edit.username = None;
+    edit.password = None;
+    edit.rtsp_url = info.rtsp_url.clone();
+    edit.record = false;
+    let info2 = mgr.add(edit).await.unwrap();
+    assert_eq!(info2.name, "改名");
+    assert!(!info2.record);
+    let saved = mgr.config("cam-upd").await.unwrap();
+    assert_eq!(saved.username.as_deref(), Some("admin"));
+    assert_eq!(saved.password.as_deref(), Some("secret"));
+    assert_eq!(saved.rtsp_url.as_deref(), Some("rtsp://admin:secret@127.0.0.1:1/stream1"));
+    assert_eq!(mgr.infos().await.len(), 1, "更新不应产生重复摄像头");
+}
+
+#[tokio::test]
+async fn invalid_port_and_snapshot_url_are_rejected() {
+    let mgr = CameraManager::new();
+    let mut cfg = rtsp_offline("cam-port");
+    cfg.port = Some(0);
+    assert!(matches!(mgr.add(cfg).await, Err(CameraError::Invalid(_))));
+    let mut cfg = rtsp_offline("cam-snap-bad");
+    cfg.snapshot_url = Some("ftp://127.0.0.1/snap.jpg".to_string());
+    assert!(matches!(mgr.add(cfg).await, Err(CameraError::Invalid(_))));
+}

@@ -10,8 +10,9 @@
 //! - `account:midea:key:{appliance_id}` → 32 字节 key
 
 use std::collections::HashMap;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dwell_account::gree::{GreeClient, GreeRegion};
 use dwell_account::midea::MideaCloudClient;
@@ -21,8 +22,9 @@ use dwell_account::xiaomi::{
 use dwell_account::AccountError;
 use dwell_xiaomi::XiaomiCloudConfig;
 use dwell_api::{
-    AccountBindingView, AccountSyncResult, AttachDeviceRequest, BindAccountRequest,
-    BindAccountResult, DeviceAddress, OAuthCompleteRequest, OAuthStartRequest, OAuthStartView,
+    AccountBindingView, AccountDiscoverRequest, AccountDiscoverResult, AccountSyncResult,
+    AttachDeviceRequest, BindAccountRequest, BindAccountResult, DeviceAddress,
+    DiscoveredAccountDevice, OAuthCompleteRequest, OAuthStartRequest, OAuthStartView,
     PendingDevice,
 };
 use dwell_core::app::AppError;
@@ -214,6 +216,385 @@ fn valid_ipv4(ip: &str) -> Result<(), AppError> {
     ip.parse::<std::net::Ipv4Addr>()
         .map(|_| ())
         .map_err(|_| AppError::Invalid(format!("局域网 IP 格式无效：{ip}")))
+}
+
+fn is_wsl() -> bool {
+    std::env::var_os("WSL_DISTRO_NAME").is_some()
+        || std::fs::read_to_string("/proc/version")
+            .map(|v| v.to_ascii_lowercase().contains("microsoft"))
+            .unwrap_or(false)
+}
+
+/// 本机各非回环 IPv4 网卡的 CIDR（如 `192.168.1.0/24`），用于发现接口的 `scanned` 字段。
+fn local_interface_cidrs() -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let Ok(ifs) = if_addrs::get_if_addrs() else {
+        return out;
+    };
+    for iface in ifs {
+        if iface.is_loopback() || iface.is_link_local() {
+            continue;
+        }
+        let if_addrs::IfAddr::V4(v4) = iface.addr else {
+            continue;
+        };
+        let ip = v4.ip;
+        if ip.is_loopback() || ip.is_link_local() || ip.is_unspecified() || ip.is_multicast() {
+            continue;
+        }
+        let prefix = v4.prefixlen.min(32);
+        let mask = if prefix == 0 {
+            0
+        } else {
+            u32::MAX << (32 - prefix)
+        };
+        let network = Ipv4Addr::from(u32::from(ip) & mask);
+        let cidr = format!("{network}/{prefix}");
+        if !out.contains(&cidr) {
+            out.push(cidr);
+        }
+    }
+    out
+}
+
+/// 规范化用户传入的 `subnet`（单 IP → `ip/32`，CIDR → 网络地址/前缀），同时校验语法。
+fn scanned_for_spec(spec: &str) -> Result<Vec<String>, AppError> {
+    let mut out: Vec<String> = Vec::new();
+    for part in spec.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some((addr_s, prefix_s)) = part.split_once('/') {
+            let ip: Ipv4Addr = addr_s.trim().parse().map_err(|_| {
+                AppError::Invalid(format!(
+                    "无效的扫描目标 `{part}`（应为 IPv4 或 CIDR，如 192.168.1.0/24）"
+                ))
+            })?;
+            let prefix: u8 = prefix_s.trim().parse().map_err(|_| {
+                AppError::Invalid(format!("无效的 CIDR 前缀：`{part}`"))
+            })?;
+            if prefix > 32 {
+                return Err(AppError::Invalid(format!(
+                    "无效的 CIDR 前缀 /{prefix}（必须在 0..=32）：`{part}`"
+                )));
+            }
+            let mask = if prefix == 0 {
+                0
+            } else {
+                u32::MAX << (32 - prefix)
+            };
+            let network = Ipv4Addr::from(u32::from(ip) & mask);
+            let cidr = format!("{network}/{prefix}");
+            if !out.contains(&cidr) {
+                out.push(cidr);
+            }
+        } else {
+            let ip: Ipv4Addr = part.parse().map_err(|_| {
+                AppError::Invalid(format!(
+                    "无效的扫描目标 `{part}`（应为 IPv4 或 CIDR，如 192.168.1.0/24）"
+                ))
+            })?;
+            let cidr = format!("{ip}/32");
+            if !out.contains(&cidr) {
+                out.push(cidr);
+            }
+        }
+    }
+    if out.is_empty() {
+        return Err(AppError::Invalid(
+            "subnet 不能为空（应提供 CIDR 或单个 IPv4 地址）".into(),
+        ));
+    }
+    Ok(out)
+}
+
+fn midea_kind_label(device_type: u8) -> &'static str {
+    match device_type {
+        0xAC => "ac",
+        0xE2 => "water_heater",
+        0xE3 => "gas_water_heater",
+        _ => "unknown",
+    }
+}
+
+fn midea_kind_zh(kind: &str) -> &'static str {
+    match kind {
+        "ac" => "空调",
+        "water_heater" => "电热水器",
+        "gas_water_heater" => "燃气热水器",
+        _ => "设备",
+    }
+}
+
+/// 账号生态局域网发现（`GET /api/v1/accounts/{eco}/discover`）：
+///
+/// - 自动枚举本机各网卡所在网段（格力：`/24` 定向广播 `x.x.x.255:7000` + 单播；美的：定向广播 + 单播，
+///   UDP 6445/20086）；
+/// - `subnet` 可追加 CIDR（如 `192.168.1.0/24`，展开为定向广播 + 单播）或单个 IPv4；
+/// - WSL 下同时走 Windows 宿主发现路径与 WSL 本机路径，合并去重；
+/// - 总超时限制在 200ms..=8000ms；未发现设备时返回 `ok: true, list: []` 并附 `warnings`。
+pub async fn discover_account_devices(
+    eco: &str,
+    req: AccountDiscoverRequest,
+) -> Result<AccountDiscoverResult, AppError> {
+    let eco = match eco.trim().to_ascii_lowercase().as_str() {
+        "gree" => "gree",
+        "midea" => "midea",
+        "xiaomi" | "mijia" => {
+            return Err(AppError::Invalid(
+                "小米米家设备由中枢网关自动发现，不需要账号局域网发现".into(),
+            ))
+        }
+        other => {
+            return Err(AppError::Invalid(format!(
+                "不支持的生态 `{other}`（可选 gree / midea）"
+            )))
+        }
+    };
+    let timeout_ms = req.timeout_ms.unwrap_or(5000).clamp(200, 8000);
+    let timeout = Duration::from_millis(timeout_ms);
+    let subnet_spec = req
+        .subnet
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let mut scanned = local_interface_cidrs();
+    if let Some(spec) = subnet_spec {
+        for cidr in scanned_for_spec(spec)? {
+            if !scanned.contains(&cidr) {
+                scanned.push(cidr);
+            }
+        }
+    }
+    let mut warnings: Vec<String> = Vec::new();
+    let wsl = is_wsl();
+    if wsl {
+        warnings.push("检测到 WSL：自动发现同时通过 Windows 宿主物理网卡与 WSL 本机网卡扫描".into());
+    }
+    let mut result = AccountDiscoverResult {
+        ok: true,
+        list: Vec::new(),
+        scanned,
+        warnings,
+    };
+    let started = Instant::now();
+
+    match eco {
+        "gree" => {
+            let user_targets: Vec<SocketAddr> = match subnet_spec {
+                Some(spec) => dwell_gree::expand_scan_spec(spec)
+                    .map_err(|e| AppError::Invalid(e.to_string()))?,
+                None => Vec::new(),
+            };
+            let mut local_targets = dwell_gree::local_scan_targets();
+            for t in &user_targets {
+                if !local_targets.contains(t) {
+                    local_targets.push(*t);
+                }
+            }
+            let found: Vec<dwell_gree::DiscoveredGree> = if wsl {
+                let win_timeout = timeout
+                    .saturating_sub(Duration::from_millis(500))
+                    .max(Duration::from_millis(200))
+                    .min(timeout);
+                let extra = user_targets.clone();
+                let win = tokio::task::spawn_blocking(move || {
+                    dwell_gree::scan_via_windows_host_targets(win_timeout, &extra)
+                });
+                let loc_targets = local_targets.clone();
+                let loc = async move { dwell_gree::scan_targets(timeout, &loc_targets).await };
+                let (win_res, loc_res) = tokio::join!(win, loc);
+                let mut merged: Vec<dwell_gree::DiscoveredGree> = Vec::new();
+                match win_res {
+                    Ok(Ok(list)) => {
+                        for d in list {
+                            if !merged
+                                .iter()
+                                .any(|f| f.mac == d.mac && f.ip == d.ip && f.port == d.port)
+                            {
+                                merged.push(d);
+                            }
+                        }
+                    }
+                    Ok(Err(e)) => {
+                        tracing::debug!(error = %e, "Windows 宿主格力扫描未发现设备");
+                    }
+                    Err(e) => tracing::debug!(error = %e, "Windows 宿主格力扫描任务异常"),
+                }
+                match loc_res {
+                    Ok(list) => {
+                        for d in list {
+                            if !merged
+                                .iter()
+                                .any(|f| f.mac == d.mac && f.ip == d.ip && f.port == d.port)
+                            {
+                                merged.push(d);
+                            }
+                        }
+                    }
+                    Err(dwell_gree::GreeError::Timeout(_)) => {}
+                    Err(dwell_gree::GreeError::Invalid(msg)) => {
+                        return Err(AppError::Invalid(msg));
+                    }
+                    Err(e) => {
+                        tracing::debug!(error = %e, "WSL 本机格力扫描失败");
+                    }
+                }
+                merged
+            } else {
+                match dwell_gree::scan_targets(timeout, &local_targets).await {
+                    Ok(list) => list,
+                    Err(dwell_gree::GreeError::Timeout(_)) => Vec::new(),
+                    Err(dwell_gree::GreeError::Invalid(msg)) => {
+                        return Err(AppError::Invalid(msg));
+                    }
+                    Err(e) => {
+                        result.ok = false;
+                        result.warnings.push(format!("格力局域网扫描失败：{e}"));
+                        Vec::new()
+                    }
+                }
+            };
+            if found.is_empty() && result.ok {
+                result.warnings.push(
+                    "局域网未发现格力设备：请确认设备已开机且与中枢在同一网段，或通过 subnet 指定网段/单 IP"
+                        .into(),
+                );
+            }
+            for d in found {
+                result.list.push(DiscoveredAccountDevice {
+                    ip: d.ip,
+                    port: d.port,
+                    mac: Some(d.mac.clone()),
+                    device_id: Some(d.mac.clone()),
+                    name: d.name,
+                    model: None,
+                    kind: Some("ac".into()),
+                    sn: None,
+                    device_type: None,
+                    udp_version: None,
+                    secure_transport: None,
+                    encryption_hint: d
+                        .encryption_hint
+                        .map(|h| h.as_str().to_ascii_uppercase()),
+                });
+            }
+        }
+        "midea" => {
+            let user_targets: Vec<Ipv4Addr> = match subnet_spec {
+                Some(spec) => dwell_midea::expand_scan_targets(spec)
+                    .map_err(|e| AppError::Invalid(e.to_string()))?,
+                None => Vec::new(),
+            };
+            let mut local_targets = dwell_midea::local_scan_targets();
+            for t in &user_targets {
+                if !local_targets.contains(t) {
+                    local_targets.push(*t);
+                }
+            }
+            let found: Vec<dwell_midea::DiscoveredDevice> = if wsl {
+                let win_timeout = timeout
+                    .saturating_sub(Duration::from_millis(500))
+                    .max(Duration::from_millis(200))
+                    .min(timeout);
+                let extra = user_targets.clone();
+                let win = tokio::task::spawn_blocking(move || {
+                    dwell_midea::discover_via_windows_host_targets(win_timeout, &extra)
+                });
+                let loc_targets = local_targets.clone();
+                let loc = tokio::task::spawn_blocking(move || {
+                    dwell_midea::discover_targets(timeout, &loc_targets)
+                });
+                let (win_res, loc_res) = tokio::join!(win, loc);
+                let mut merged: Vec<dwell_midea::DiscoveredDevice> = Vec::new();
+                match win_res {
+                    Ok(Ok(list)) => {
+                        for d in list {
+                            if !merged.iter().any(|f| f.device_id == d.device_id) {
+                                merged.push(d);
+                            }
+                        }
+                    }
+                    Ok(Err(e)) => {
+                        tracing::debug!(error = %e, "Windows 宿主美的扫描未发现设备");
+                    }
+                    Err(e) => tracing::debug!(error = %e, "Windows 宿主美的扫描任务异常"),
+                }
+                match loc_res {
+                    Ok(Ok(list)) => {
+                        for d in list {
+                            if !merged.iter().any(|f| f.device_id == d.device_id) {
+                                merged.push(d);
+                            }
+                        }
+                    }
+                    Ok(Err(e)) => tracing::debug!(error = %e, "WSL 本机美的扫描失败"),
+                    Err(e) => tracing::debug!(error = %e, "WSL 本机美的扫描任务异常"),
+                }
+                merged
+            } else {
+                let targets = local_targets.clone();
+                match tokio::task::spawn_blocking(move || {
+                    dwell_midea::discover_targets(timeout, &targets)
+                })
+                .await
+                {
+                    Ok(Ok(list)) => list,
+                    Ok(Err(e)) => {
+                        result.ok = false;
+                        result.warnings.push(format!("美的局域网扫描失败：{e}"));
+                        Vec::new()
+                    }
+                    Err(e) => {
+                        result.ok = false;
+                        result.warnings.push(format!("美的局域网扫描任务异常：{e}"));
+                        Vec::new()
+                    }
+                }
+            };
+            if found.is_empty() && result.ok {
+                result.warnings.push(
+                    "局域网未发现美的设备：请确认设备已开机且与中枢在同一网段，或通过 subnet 指定网段/单 IP"
+                        .into(),
+                );
+            }
+            for d in found {
+                let kind = midea_kind_label(d.device_type);
+                let kind_zh = midea_kind_zh(kind);
+                let model = d.model.trim().to_string();
+                let name = if model.is_empty() {
+                    format!("美的{} {}", kind_zh, d.device_id)
+                } else {
+                    format!("美的{} {}", kind_zh, model)
+                };
+                if d.secure_transport {
+                    result.warnings.push(format!(
+                        "设备 {}（{}）使用新版 TLS 发现协议（udp_version={}），当前经典 V3 适配器暂不支持",
+                        d.device_id, d.ip, d.udp_version
+                    ));
+                }
+                result.list.push(DiscoveredAccountDevice {
+                    ip: d.ip,
+                    port: d.port,
+                    mac: d.mac,
+                    device_id: Some(d.device_id),
+                    name,
+                    model: (!model.is_empty()).then_some(model),
+                    kind: Some(kind.into()),
+                    sn: (!d.sn.trim().is_empty()).then_some(d.sn),
+                    device_type: Some(d.device_type),
+                    udp_version: Some(d.udp_version),
+                    secure_transport: Some(d.secure_transport),
+                    encryption_hint: None,
+                });
+            }
+        }
+        _ => unreachable!(),
+    }
+    result
+        .list
+        .sort_by(|a, b| (a.ip.as_str(), a.port).cmp(&(b.ip.as_str(), b.port)));
+    let elapsed = started.elapsed();
+    tracing::debug!(eco, timeout_ms, elapsed_ms = elapsed.as_millis() as u64, found = result.list.len(), "账号生态局域网发现完成");
+    Ok(result)
 }
 
 fn parse_hex_exact(text: &str, len: usize, what: &str) -> Result<Vec<u8>, AppError> {
@@ -1817,8 +2198,7 @@ pub async fn attach_account_device(
     };
     let mut stored = load_binding(store, eco)?
         .ok_or_else(|| AppError::NotFound(format!("尚未绑定 {eco} 账号")))?;
-    let ip = req.ip.trim().to_string();
-    valid_ipv4(&ip)?;
+    let mut ip = req.ip.trim().to_string();
     let wanted = req.device_id.trim();
     let target = stored
         .devices
@@ -1830,9 +2210,53 @@ pub async fn attach_account_device(
             "这台设备没有云端下发的本地密钥，无法仅凭 IP 接入".into(),
         ));
     }
-    let port = req.port.or(target.port).or(Some(if eco == "gree" { 7000 } else { 6444 })).unwrap_or(7000);
+    let mut port = req
+        .port
+        .or(target.port)
+        .or(Some(if eco == "gree" { 7000 } else { 6444 }))
+        .unwrap_or(7000);
+    // 未手工填写 IP 时，用账号生态局域网发现结果按云端设备标识（格力 MAC / 美的 device_id）匹配。
+    let auto_discovered = if ip.is_empty() {
+        let wanted_id = target.device_id.clone();
+        let wanted_name = target.name.clone();
+        let disc = discover_account_devices(
+            eco,
+            AccountDiscoverRequest {
+                subnet: None,
+                timeout_ms: Some(if eco == "gree" { 4000 } else { 5000 }),
+            },
+        )
+        .await?;
+        let found = disc
+            .list
+            .into_iter()
+            .find(|d| {
+                d.device_id
+                    .as_deref()
+                    .map(|id| {
+                        id.eq_ignore_ascii_case(&wanted_id)
+                            || format!("{eco}:{id}").eq_ignore_ascii_case(&wanted_id)
+                    })
+                    .unwrap_or(false)
+                    || d.mac
+                        .as_deref()
+                        .map(|m| normalize_mac(m) == normalize_mac(&wanted_id))
+                        .unwrap_or(false)
+            })
+            .ok_or_else(|| {
+                AppError::Invalid(format!(
+                    "局域网未发现设备「{wanted_name}」，请确认设备已开机且与中枢在同一网段，或手工填写 IP"
+                ))
+            })?;
+        ip = found.ip;
+        port = found.port;
+        true
+    } else {
+        valid_ipv4(&ip)?;
+        false
+    };
     // 先确认这个 IP 上确实有对应设备在响应，再改动绑定与适配器。
-    if eco == "gree" {
+    if eco == "gree" && !auto_discovered {
         let probe = format!("{ip}:{port}");
         let found = dwell_gree::scan(Duration::from_secs(3), Some(&probe)).await.map_err(|_| {
             AppError::Invalid(format!("{ip} 上没有格力设备响应；请确认设备已开机、与中枢在同一局域网且 IP 正确（部分新固件只支持云控，无法本地接入）"))
@@ -1845,7 +2269,7 @@ pub async fn attach_account_device(
                 target.name
             )));
         }
-    } else {
+    } else if eco == "midea" {
         match tokio::time::timeout(Duration::from_secs(3), tokio::net::TcpStream::connect((ip.as_str(), port))).await {
             Ok(Ok(_)) => {}
             Ok(Err(e)) => {
@@ -2565,6 +2989,71 @@ mod tests {
         let view = view_of(&binding);
         let ids: Vec<_> = view.cloud_devices.iter().map(|d| d.device_id.as_str()).collect();
         assert_eq!(ids, vec!["557975889", "557975889.s2"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn account_discover_contract_validates_and_reports_scanned() {
+        let res = discover_account_devices(
+            "gree",
+            AccountDiscoverRequest {
+                subnet: Some("127.0.0.1".into()),
+                timeout_ms: Some(200),
+            },
+        )
+        .await
+        .expect("discover gree loopback");
+        assert!(res.ok);
+        assert!(res.scanned.contains(&"127.0.0.1/32".to_string()));
+        assert!(res.list.iter().all(|d| d.port != 0 && !d.ip.is_empty()));
+
+        let res = discover_account_devices(
+            "midea",
+            AccountDiscoverRequest {
+                subnet: Some("127.0.0.0/30".into()),
+                timeout_ms: Some(200),
+            },
+        )
+        .await
+        .expect("discover midea loopback");
+        assert!(res.ok);
+        assert!(res.scanned.contains(&"127.0.0.0/30".to_string()));
+
+        for bad_eco in ["xiaomi", "mijia", "unknown"] {
+            let err = discover_account_devices(bad_eco, AccountDiscoverRequest::default())
+                .await
+                .unwrap_err();
+            assert!(matches!(err, AppError::Invalid(_)), "eco {bad_eco}: {err:?}");
+        }
+        for bad_subnet in ["not-an-ip", "192.168.1.0/33", "192.168.0.0/16", " , "] {
+            let err = discover_account_devices(
+                "gree",
+                AccountDiscoverRequest {
+                    subnet: Some(bad_subnet.into()),
+                    timeout_ms: Some(200),
+                },
+            )
+            .await
+            .unwrap_err();
+            assert!(matches!(err, AppError::Invalid(_)), "subnet {bad_subnet}: {err:?}");
+        }
+    }
+
+    #[test]
+    fn scanned_for_spec_normalizes_targets() {
+        assert_eq!(
+            scanned_for_spec("192.168.1.50").unwrap(),
+            vec!["192.168.1.50/32".to_string()]
+        );
+        assert_eq!(
+            scanned_for_spec("192.168.1.77/24").unwrap(),
+            vec!["192.168.1.0/24".to_string()]
+        );
+        assert_eq!(
+            scanned_for_spec("192.168.1.50, 192.168.1.50/32").unwrap(),
+            vec!["192.168.1.50/32".to_string()]
+        );
+        assert!(scanned_for_spec("").is_err());
+        assert!(scanned_for_spec("192.168.1.0/33").is_err());
     }
 
 }

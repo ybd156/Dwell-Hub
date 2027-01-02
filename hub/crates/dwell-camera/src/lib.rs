@@ -169,6 +169,17 @@ impl CameraConfig {
         if self.name.trim().is_empty() {
             return Err(CameraError::Invalid("摄像头名称不能为空".into()));
         }
+        if self.port == Some(0) {
+            return Err(CameraError::Invalid("端口必须在 1-65535 之间".into()));
+        }
+        if let Some(u) = self.snapshot_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let lower = u.to_ascii_lowercase();
+            if !lower.starts_with("http://") && !lower.starts_with("https://") {
+                return Err(CameraError::Invalid(
+                    "抓图地址需要以 http:// 或 https:// 开头".into(),
+                ));
+            }
+        }
         match self.protocol {
             Protocol::Onvif => {
                 if self.host.as_deref().map(|h| h.trim().is_empty()).unwrap_or(true) {
@@ -222,6 +233,54 @@ pub struct GbChannel {
     pub manufacturer: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
+}
+
+/// 一路可选码流（ONVIF 媒体配置）的对外视图。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct CameraProfileView {
+    /// 媒体配置令牌（profile token），保存配置时作为 `profile_token` 回传
+    pub token: String,
+    #[serde(default)]
+    pub name: String,
+    /// `H.264` / `H.265` / `MJPEG` 等
+    #[serde(default)]
+    pub encoding: String,
+    #[serde(default)]
+    pub width: u32,
+    #[serde(default)]
+    pub height: u32,
+    /// 形如 `1920×1080`
+    #[serde(default)]
+    pub resolution: Option<String>,
+    #[serde(default)]
+    pub fps: Option<f64>,
+    #[serde(default)]
+    pub bitrate_kbps: Option<u32>,
+    /// 所属视频源（NVR 上每个通道一个视频源）
+    #[serde(default)]
+    pub source_token: Option<String>,
+    /// 是否为该视频源的主码流（分辨率最高）
+    #[serde(default)]
+    pub main: bool,
+    /// 是否为当前正在使用的码流
+    #[serde(default)]
+    pub current: bool,
+}
+
+/// 国标参数回显视图（不含注册密码）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct GbConfigView {
+    pub device_id: String,
+    #[serde(default)]
+    pub domain: Option<String>,
+    #[serde(default)]
+    pub channel_id: Option<String>,
+    #[serde(default)]
+    pub local_ip: Option<String>,
+    #[serde(default)]
+    pub local_sip_port: Option<u16>,
+    #[serde(default)]
+    pub local_rtp_port: Option<u16>,
 }
 
 /// 摄像头对外视图（不含密码）。
@@ -284,6 +343,98 @@ pub struct CameraInfo {
     /// 是否正在录像
     #[serde(default)]
     pub recording: bool,
+    /// 可用码流列表（ONVIF 媒体配置；主码流/子码流由 `main` 标出）
+    #[serde(default)]
+    pub profiles: Vec<CameraProfileView>,
+    /// 当前使用的码流 token（ONVIF；离线时可能是配置里的 `main`/`sub`/`auto` 或指定 token）
+    #[serde(default)]
+    pub profile_token: Option<String>,
+    /// 接入后自动录像（配置项回显）
+    #[serde(default)]
+    pub record: bool,
+    /// 抓图地址（配置项或设备返回，密码已脱敏）
+    #[serde(default)]
+    pub snapshot_url: Option<String>,
+    /// RTSP 取流地址（配置项，密码已脱敏）
+    #[serde(default)]
+    pub rtsp_url: Option<String>,
+    /// ONVIF 设备服务路径（配置项回显）
+    #[serde(default)]
+    pub onvif_path: Option<String>,
+    /// ONVIF 用户名（配置项回显，用于编辑表单预填；密码永不出现在视图中）
+    #[serde(default)]
+    pub username: Option<String>,
+    /// 国标参数回显（不含注册密码）
+    #[serde(default)]
+    pub gb: Option<GbConfigView>,
+}
+
+impl CameraInfo {
+    /// 把配置里用于回显的字段写入视图（密码不出现在视图中；URL 中的密码脱敏为 `***`）。
+    pub fn apply_config_view(&mut self, cfg: &CameraConfig) {
+        self.record = cfg.record;
+        self.username = cfg
+            .username
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        self.gb = cfg.gb.as_ref().map(|g| GbConfigView {
+            device_id: g.device_id.clone(),
+            domain: g.domain.clone().filter(|s| !s.trim().is_empty()),
+            channel_id: g.channel_id.clone().filter(|s| !s.trim().is_empty()),
+            local_ip: g.local_ip.clone().filter(|s| !s.trim().is_empty()),
+            local_sip_port: g.local_sip_port,
+            local_rtp_port: g.local_rtp_port,
+        });
+        self.onvif_path = cfg
+            .onvif_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        self.snapshot_url = cfg
+            .snapshot_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(redact_url_password);
+        self.rtsp_url = cfg
+            .rtsp_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(redact_url_password);
+        if self.profile_token.as_deref().map(str::trim).unwrap_or("").is_empty() {
+            self.profile_token = cfg
+                .profile_token
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+        }
+    }
+}
+
+/// 把 URL 里的密码替换为 `***`，避免对外视图泄露凭据。
+/// 例：`rtsp://admin:secret@192.168.1.10:554/live` → `rtsp://admin:***@192.168.1.10:554/live`。
+pub fn redact_url_password(raw: &str) -> String {
+    let Some(scheme_end) = raw.find("://") else {
+        return raw.to_string();
+    };
+    let auth_start = scheme_end + 3;
+    let rest = &raw[auth_start..];
+    let auth_end_rel = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..auth_end_rel];
+    let Some(at) = authority.rfind('@') else {
+        return raw.to_string();
+    };
+    let userinfo = &authority[..at];
+    let Some(colon) = userinfo.find(':') else {
+        return raw.to_string();
+    };
+    let user = &userinfo[..colon];
+    format!("{}{}:{}@{}", &raw[..auth_start], user, "***", &rest[at + 1..])
 }
 
 /// 云台预置位。

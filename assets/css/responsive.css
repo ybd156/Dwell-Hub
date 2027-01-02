@@ -249,10 +249,10 @@
   .route-devices #dev-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; align-items: start; }
   .route-devices #dev-list > .group { margin: 0; }
   .route-devices #dev-list > .empty { grid-column: 1 / -1; }
-  /* 卡片变窄后，副标题整行省略，分隔点不再被挤扁 */
-  .route-devices #dev-list .drow-sub { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .route-devices #dev-list .drow-sub > span { display: inline; overflow: visible; text-overflow: clip; }
-  .route-devices #dev-list .drow-sub > span + span { margin-left: 5px; }
+  /* 设备行：宽屏卡片更宽，保持「摘要 + 指标 chip」单行不折行，只放宽间距与内边距 */
+  .route-devices #dev-list .drow-rich { padding: 13px 16px; }
+  .route-devices #dev-list .drow-rich .drow-sub { gap: 8px; }
+  .route-devices #dev-list .drow-rich .drow-tags { gap: 6px; }
 
   /* ======================================================================
      房间详情
@@ -550,6 +550,12 @@
   .route-smart .scene-list { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .route-ecosystems .eco-list { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .route-devices #dev-list { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  /* 三列时单卡只有 ~310–360px：设备行收紧内边距/图标/间距，把宽度让给名称、标签与快捷控制 */
+  .route-devices #dev-list { column-gap: 14px; }
+  .route-devices #dev-list .drow-rich { padding: 11px 12px; gap: 10px; }
+  .route-devices #dev-list .drow-rich .icon-tile { width: 40px; height: 40px; border-radius: 13px; font-size: 20px; }
+  .route-devices #dev-list .drow-rich + .drow-rich::before { left: 62px; right: 12px; }
+  .route-devices #dev-list .drow-rich .drow-end { gap: 4px; }
 }
 
 /* 首页主栏足够宽时（电脑宽屏），温度卡切换为横向排布：左温度 + 右三项统计 */
@@ -596,6 +602,8 @@
 
   .drow:hover,
   .menu-row:hover { background: rgba(31, 90, 67, .045); }
+  .gang-btn:not(.on):hover,
+  .step-btn:not(:disabled):hover { background: rgba(31, 90, 67, .11); }
   .nav-btn:hover, .round-btn:hover { background: #FFFDF8; }
   .btn:hover { filter: brightness(1.04); }
   .btn.ghost:hover { background: rgba(31, 90, 67, .06); }
