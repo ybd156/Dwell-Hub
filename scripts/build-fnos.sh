@@ -13,15 +13,19 @@ SKIP_CARGO=0
 source "$ROOT/hub/env.sh"
 VER="$(sed -n 's/^version = "\(.*\)"$/\1/p' hub/Cargo.toml | head -n1)"
 if [ -z "$VER" ]; then echo "无法读取 hub/Cargo.toml 的版本号" >&2; exit 1; fi
-# semver 2027.1.1+1 -> 展示版本 2027.01.01.1（年份.月份.日.第几次修改）
-IFS='.' read -r Y M D_BUILD <<<"$VER"
-D="${D_BUILD%%+*}"
-B="${D_BUILD#*+}"; [ "$B" = "$D_BUILD" ] && B=0
-DISPLAY="$(printf '%04d.%02d.%02d.%d' "$Y" "$M" "$D" "$B")"
-# fnOS 应用中心显示的版本：YYYYMMDD.当日第几次修改，例如 20270101.8。
-# 官方 fnpack 1.3.3 只校验 x.y.z 三段整数，所以先用三段占位版本打包，再回填外层 manifest 为正式版本。
-FNOS_VERSION="$((10#$Y))$(printf '%02d' "$((10#$M))")$(printf '%02d' "$((10#$D))").$((10#$B))"
-FNPKG_VERSION="$((10#$Y)).$((10#$M)).$((10#$B))"
+# 新版本方案：2027.102.1 = 年份.月日.当日第几次修改（1 月 2 日 → 102），天然是 fnOS/fnpack 要求的三段整数。
+# 兼容旧版 Cargo semver：2027.1.1+1 -> 展示版本 2027.01.01.1。
+if [[ "$VER" =~ ^[0-9]{4}\.[0-9]{3,4}\.[0-9]+$ ]]; then
+  DISPLAY="$VER"
+  FNOS_VERSION="$VER"
+  FNPKG_VERSION="$VER"
+else
+  IFS='.' read -r Y M D_BUILD <<<"$VER"
+  D="${D_BUILD%%+*}"; B="${D_BUILD#*+}"; [ "$B" = "$D_BUILD" ] && B=0
+  DISPLAY="$(printf '%04d.%02d.%02d.%d' "$Y" "$M" "$D" "$B")"
+  FNOS_VERSION="$((10#$Y))$(printf '%02d' "$((10#$M))")$(printf '%02d' "$((10#$D))").$((10#$B))"
+  FNPKG_VERSION="$((10#$Y)).$((10#$M)).$((10#$B))"
+fi
 echo "==> 版本 v$DISPLAY（fnOS manifest $FNOS_VERSION）"
 
 MUSL_TARGET="x86_64-unknown-linux-musl"

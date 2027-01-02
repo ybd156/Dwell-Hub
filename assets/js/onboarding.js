@@ -124,7 +124,7 @@
       + '<ul class="ob-points">'
       + '<li>' + ic('shield-check') + '<div><b>本地优先</b><span>设备控制、场景与自动化都在家庭中枢内完成</span></div></li>'
       + '<li>' + ic('link') + '<div><b>多生态接入</b><span>小米米家、格力+、美的美居与 ONVIF / RTSP / 国标摄像头</span></div></li>'
-      + '<li>' + ic('info-circle') + '<div><b>版本自动更新</b><span>版本号按「年份.月份.日.第几次修改」编排，每次更新都附版本说明</span></div></li>'
+      + '<li>' + ic('info-circle') + '<div><b>版本自动更新</b><span>版本号按「年份.月日.当日第几次修改」编排，每次更新都附版本说明</span></div></li>'
       + '</ul>'
       + stepDots(0)
       + '<button class="btn" data-ob-act="start">开始配置</button>'

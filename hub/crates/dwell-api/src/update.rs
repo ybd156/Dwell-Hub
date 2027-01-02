@@ -13,15 +13,23 @@ use crate::rest::{app_error, AppState};
 /// 内置更新日志（仓库根 `CHANGELOG.md`），随二进制一起发布。
 pub const CHANGELOG: &str = include_str!("../../../../CHANGELOG.md");
 
-/// 把 Cargo 的 semver 版本（不能带前导零，如 `2027.1.1.1`）格式化为展示用的
-/// `年份.月份.日.第几次修改`（如 `2027.01.01.1`）。
+/// 版本展示：新方案为 `年份.月日.当日第几次修改`（如 `2027.102.1` 表示 2027-01-02 当天第 1 次）；
+/// 兼容旧版 Cargo semver（`2027.1.1+2` → `2027.01.01.2`）。
 pub fn display_version(raw: &str) -> String {
-    // semver 的构建元数据（`+第几次修改`）承载修订序号；例如 `2027.1.1+2` → `2027.01.01.2`。
     let (base, build) = match raw.split_once('+') {
         Some((b, m)) => (b, Some(m)),
         None => (raw, None),
     };
     let parts: Vec<&str> = base.split('.').collect();
+    // 新方案：年.月日.次数，例如 2027.102.1 / 2027.1231.12。月日合并为一个整数段，天然满足 semver 三段式。
+    if build.is_none()
+        && parts.len() == 3
+        && parts[0].len() == 4
+        && parts.iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+        && parts[1].parse::<u32>().map(|m| m >= 100).unwrap_or(false)
+    {
+        return raw.to_string();
+    }
     if parts.len() == 3 && parts[0].len() == 4 && parts.iter().all(|p| p.chars().all(|c| c.is_ascii_digit())) {
         let mut out: Vec<String> = parts.iter().map(|p| format!("{p:0>2}")).collect();
         out.push(build.unwrap_or("0").to_string());
@@ -234,6 +242,8 @@ mod tests {
         assert_eq!(display_version("2027.1.1+1"), "2027.01.01.1");
         assert_eq!(display_version("2027.12.31+12"), "2027.12.31.12");
         assert_eq!(display_version("2027.01.01.3"), "2027.01.01.3");
+        assert_eq!(display_version("2027.102.1"), "2027.102.1");
+        assert_eq!(display_version("2027.1231.12"), "2027.1231.12");
         assert_eq!(display_version("0.1.0"), "0.1.0");
     }
 

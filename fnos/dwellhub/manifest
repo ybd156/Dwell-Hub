@@ -1,5 +1,5 @@
 appname = dwellhub
-version = 20270102.8
+version = 2027.102.1
 display_name = 栖居
 desc = 家庭局域网内的智能家居中枢：接入小米米家、格力、美的设备与 ONVIF / RTSP / GB28181 摄像头，提供场景自动化、安防消息和在线更新。
 source = thirdparty
@@ -14,4 +14,4 @@ desktop_applaunchname = dwellhub.main
 ctl_stop = true
 checkport = false
 disable_authorization_path = false
-changelog = 20270101.10 修复小米授权回调提示已过期的问题；精简应用介绍文案。
+changelog = 2027.102.1 修复卸载残留；采用年.月日.当日次数版本号。

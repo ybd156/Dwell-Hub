@@ -6,17 +6,69 @@ APPNAME="${TRIM_APPNAME:-dwellhub}"
 APPDEST="${TRIM_APPDEST:-/var/apps/${APPNAME}/target}"
 PKGVAR="${TRIM_PKGVAR:-/var/apps/${APPNAME}/var}"
 PKGTMP="${TRIM_PKGTMP:-/var/apps/${APPNAME}/tmp}"
+PKGETC="${TRIM_PKGETC:-/var/apps/${APPNAME}/etc}"
+PKGHOME="${TRIM_PKGHOME:-/var/apps/${APPNAME}/home}"
 LOG="${TRIM_TEMP_LOGFILE:-}"
 
 log_info() {
     local line
     line="[$(date '+%Y-%m-%d %H:%M:%S')] [uninstall_callback] [INFO] $*"
-    printf '%s\n' "${line}"
-    if [ -n "${LOG}" ]; then printf '%s\n' "$*" >"${LOG}" 2>/dev/null || true; fi
+    printf '%s
+' "${line}"
+    if [ -n "${LOG}" ]; then printf '%s
+' "$*" >"${LOG}" 2>/dev/null || true; fi
 }
 
-# 不删除 ${PKGVAR}：fnOS 升级流程也会经过卸载脚本，这里清空数据会把账号、设备与配置一起抹掉。
-# 只清理运行期 socket/备份文件；应用数据目录由飞牛应用中心在真正卸载时移除。
+# 兜底停止残留进程：init 阶段通常已经停掉，这里防止脚本中断或旧包残留。
+for round in 1 2 3; do
+    found=0
+    for d in /proc/[0-9]*; do
+        p="${d#/proc/}"
+        [ "${p}" = "$$" ] && continue
+        cmd="$(tr '\0' ' ' < "${d}/cmdline" 2>/dev/null || true)"
+        case "${cmd}" in
+            *"/${APPNAME}/target/bin/dwelld"*|*"/${APPNAME}/cmd/main __supervise"*)
+                found=1
+                kill -TERM "${p}" 2>/dev/null || true
+                ;;
+        esac
+    done
+    [ "${found}" -eq 0 ] && break
+    sleep 1
+done
+for d in /proc/[0-9]*; do
+    p="${d#/proc/}"
+    [ "${p}" = "$$" ] && continue
+    cmd="$(tr '\0' ' ' < "${d}/cmdline" 2>/dev/null || true)"
+    case "${cmd}" in
+        *"/${APPNAME}/target/bin/dwelld"*|*"/${APPNAME}/cmd/main __supervise"*)
+            kill -KILL "${p}" 2>/dev/null || true
+            ;;
+    esac
+done
+
+rc=0
+for d in "${PKGVAR}" "${PKGTMP}" "${PKGETC}" "${PKGHOME}" "/var/apps/${APPNAME}/var" "/var/apps/${APPNAME}/tmp" "/var/apps/${APPNAME}/etc" "/var/apps/${APPNAME}/home"; do
+    case "${d}" in
+        "" | "/" | "/var" | "/var/apps" | "/var/apps/" ) continue ;;
+    esac
+    if [ -e "${d}" ] || [ -L "${d}" ]; then
+        rm -rf -- "${d}" 2>/dev/null || rc=1
+        [ -e "${d}" ] && rc=1
+    fi
+done
 rm -f "${APPDEST}/app.sock" "${APPDEST}/bin/dwelld.old" "${APPDEST}/bin/.dwelld.new" 2>/dev/null || true
-log_info "${APPNAME} removed; runtime files cleaned (persistent data left to the system uninstaller)."
+rm -rf "${APPDEST}/.www-new-"* "${APPDEST}/.www-old-"* 2>/dev/null || true
+rm -f "${APPDEST}/bin/.dwelld-new-"* 2>/dev/null || true
+# 只删除已经空了的应用目录，不碰其它应用
+rmdir "${APPDEST}/bin" 2>/dev/null || true
+rmdir "${APPDEST}" 2>/dev/null || true
+APPROOT="$(dirname "${APPDEST}")"
+case "${APPROOT}" in "" | "/" | "/var" | "/var/apps") ;; *) rmdir "${APPROOT}" 2>/dev/null || true ;; esac
+
+if [ "${rc}" -eq 0 ]; then
+    log_info "${APPNAME} removed; all app data and runtime files cleaned."
+else
+    log_info "${APPNAME} removed with some leftover files; please check /var/apps/${APPNAME}."
+fi
 exit 0

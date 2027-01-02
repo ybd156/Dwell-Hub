@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 发布新版本：校验版本号与 CHANGELOG → 构建 fpk 与更新包 → 打 tag → 创建 GitHub Release 并上传产物与版本说明。
 # 用法：GITHUB_TOKEN=ghp_xxx scripts/release.sh [--skip-build]
-# 版本号规则：年份.月份.日.第几次修改（2027.01.01.1）。Cargo 中写作 2027.1.1+1。
+# 版本号规则：年份.月日.当日第几次修改（2027.102.1 表示 1 月 2 日第 1 次）。
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
@@ -10,8 +10,20 @@ TOKEN="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
 [ -n "$TOKEN" ] || { echo "需要 GITHUB_TOKEN（repo 权限）" >&2; exit 1; }
 
 VER="$(sed -n 's/^version = "\(.*\)"$/\1/p' hub/Cargo.toml | head -n1)"
-IFS='.' read -r Y M D_BUILD <<<"$VER"; D="${D_BUILD%%+*}"; B="${D_BUILD#*+}"; [ "$B" = "$D_BUILD" ] && B=0
-DISPLAY="$(printf '%04d.%02d.%02d.%d' "$Y" "$M" "$D" "$B")"
+# 新方案：2027.102.1 = 年份.月日.当日第几次修改，直接作为展示版本；兼容旧版 semver（+次数）。
+if [[ "$VER" =~ ^[0-9]{4}\.[0-9]{3,4}\.[0-9]+$ ]]; then
+  DISPLAY="$VER"
+  LEGACY_DAY_PREFIX=""
+  IFS='.' read -r Y MDD B <<<"$VER"
+  M=$((10#$MDD / 100)); D=$((10#$MDD % 100))
+  if [ "$M" -ge 1 ] && [ "$M" -le 12 ] && [ "$D" -ge 1 ] && [ "$D" -le 31 ]; then
+    LEGACY_DAY_PREFIX="v${Y}.$(printf '%02d' "$M").$(printf '%02d' "$D")"
+  fi
+else
+  IFS='.' read -r Y M D_BUILD <<<"$VER"; D="${D_BUILD%%+*}"; B="${D_BUILD#*+}"; [ "$B" = "$D_BUILD" ] && B=0
+  DISPLAY="$(printf '%04d.%02d.%02d.%d' "$Y" "$M" "$D" "$B")"
+  LEGACY_DAY_PREFIX=""
+fi
 TAG="v$DISPLAY"
 echo "==> 发布 $REPO $TAG"
 
@@ -63,9 +75,12 @@ rm -f /tmp/dwell-upload.json
 # 同一天多次发布只保留最新：新版本成功后删除同一天更早的 Release 与标签；不同天的历史版本保留。
 echo "==> 清理同日旧版本 Release 与标签"
 DAY_PREFIX="${TAG%.*}"
-DWELL_PRUNE_TOKEN="$TOKEN" python3 - "$REPO" "$REL_ID" "$TAG" "$DAY_PREFIX" <<'PY'
+DWELL_PRUNE_TOKEN="$TOKEN" python3 - "$REPO" "$REL_ID" "$TAG" "$DAY_PREFIX" "$LEGACY_DAY_PREFIX" <<'PY'
 import json, os, sys, urllib.error, urllib.request
-repo, keep_id, keep_tag, day_prefix = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
+repo, keep_id, keep_tag, day_prefix, legacy_prefix = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5]
+prefixes = [p for p in (day_prefix, legacy_prefix) if p]
+def same_day(tag):
+    return any(tag.startswith(p + ".") for p in prefixes)
 token = os.environ["DWELL_PRUNE_TOKEN"]
 op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -86,19 +101,22 @@ def call(method, url):
 
 base = f"https://api.github.com/repos/{repo}"
 for rel in call("GET", base + "/releases?per_page=100") or []:
-    if rel["id"] == keep_id or not rel["tag_name"].startswith(day_prefix + "."):
+    if rel["id"] == keep_id or not same_day(rel["tag_name"]):
         continue
     call("DELETE", f"{base}/releases/{rel['id']}")
     print(f"    已删除 Release {rel['tag_name']}（id {rel['id']}）")
 
 for ref in call("GET", base + "/git/matching-refs/tags/v") or []:
     tag = ref["ref"].split("/tags/", 1)[1]
-    if tag != keep_tag and tag.startswith(day_prefix + "."):
+    if tag != keep_tag and same_day(tag):
         call("DELETE", f"{base}/git/refs/tags/{tag}")
         print(f"    已删除标签 {tag}")
 PY
 git tag -l 'v*' | while IFS= read -r old_tag; do
-  { [ "$old_tag" = "$TAG" ] || [ "${old_tag#"$DAY_PREFIX".}" = "$old_tag" ]; } || git tag -d "$old_tag" >/dev/null
+  if [ "$old_tag" = "$TAG" ]; then continue; fi
+  if [ "${old_tag#"$DAY_PREFIX".}" != "$old_tag" ] || { [ -n "$LEGACY_DAY_PREFIX" ] && [ "${old_tag#"$LEGACY_DAY_PREFIX".}" != "$old_tag" ]; }; then
+    git tag -d "$old_tag" >/dev/null
+  fi
 done
 
 echo "==> 完成：https://github.com/$REPO/releases/tag/$TAG"

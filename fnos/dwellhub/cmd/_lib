@@ -5,6 +5,7 @@ APPDEST="${TRIM_APPDEST:-/var/apps/${APPNAME}/target}"
 PKGVAR="${TRIM_PKGVAR:-/var/apps/${APPNAME}/var}"
 PKGTMP="${TRIM_PKGTMP:-/var/apps/${APPNAME}/tmp}"
 PKGETC="${TRIM_PKGETC:-/var/apps/${APPNAME}/etc}"
+PKGHOME="${TRIM_PKGHOME:-/var/apps/${APPNAME}/home}"
 CMD_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || true)"
 [ -n "${CMD_DIR}" ] || CMD_DIR="/var/apps/${APPNAME}/cmd"
 DWELL_SCRIPT="${DWELL_SCRIPT:-${0##*/}}"
@@ -43,18 +44,22 @@ cleanup_runtime_files() {
 }
 
 # 删除应用数据目录下的全部内容（账号凭据、设备、场景、摄像头、配置、日志、密钥）。
+# 只在真正卸载时调用；升级流程走 upgrade_init/upgrade_callback，不会调用这里。
 cleanup_all_data() {
     local d rc=0
-    for d in "${PKGVAR}" "${PKGTMP}" "${PKGETC}" "/var/apps/${APPNAME}/var" "/var/apps/${APPNAME}/tmp" "/var/apps/${APPNAME}/etc"; do
+    for d in "${PKGVAR}" "${PKGTMP}" "${PKGETC}" "${PKGHOME:-}" "/var/apps/${APPNAME}/var" "/var/apps/${APPNAME}/tmp" "/var/apps/${APPNAME}/etc" "/var/apps/${APPNAME}/home"; do
         case "${d}" in
-            "" | "/" | "/var" | "/var/apps" ) continue ;;
+            "" | "/" | "/var" | "/var/apps" | "/var/apps/" ) continue ;;
         esac
-        if [ -e "${d}" ]; then
+        if [ -e "${d}" ] || [ -L "${d}" ]; then
             rm -rf -- "${d}" 2>/dev/null || rc=1
             [ -e "${d}" ] && rc=1
         fi
     done
+    # 自更新兜底/失败可能留下的临时文件与备份
     rm -f "${APPDEST}/app.sock" "${APPDEST}/bin/dwelld.old" "${APPDEST}/bin/.dwelld.new" 2>/dev/null || true
+    rm -rf "${APPDEST}/.www-new-"* "${APPDEST}/.www-old-"* 2>/dev/null || true
+    rm -f "${APPDEST}/bin/.dwelld-new-"* 2>/dev/null || true
     return "${rc}"
 }
 

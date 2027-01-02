@@ -1276,10 +1276,24 @@ async fn fnos_installed_version_matches(display: &str) -> bool {
 /// 把展示版本 `2027.01.01.9` 转成 fnOS manifest 的 `20270101.9`（8 位日期 + 当日序号）。
 fn fnos_manifest_version(display: &str) -> Option<String> {
     let parts: Vec<&str> = display.split('.').collect();
-    if parts.len() != 4 || parts[0].len() != 4 {
+    if parts.is_empty() || parts[0].len() != 4 {
         return None;
     }
     if !parts.iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())) {
+        return None;
+    }
+    // 新方案本身就是三段整数（2027.102.1），fnOS manifest 直接使用同一字符串。
+    if parts.len() == 3 {
+        let mdd: u32 = parts[1].parse().ok()?;
+        let month = mdd / 100;
+        let day = mdd % 100;
+        if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+            return None;
+        }
+        return Some(display.to_string());
+    }
+    // 兼容旧版四段展示（2027.01.01.9）→ 20270101.9。
+    if parts.len() != 4 {
         return None;
     }
     let month: u32 = parts[1].parse().ok()?;
@@ -1433,6 +1447,8 @@ mod tests {
     fn fnos_manifest_version_is_compact_date_and_daily_build() {
         assert_eq!(fnos_manifest_version("2027.01.01.9").as_deref(), Some("20270101.9"));
         assert_eq!(fnos_manifest_version("2027.12.31.12").as_deref(), Some("20271231.12"));
+        assert_eq!(fnos_manifest_version("2027.102.1").as_deref(), Some("2027.102.1"));
+        assert_eq!(fnos_manifest_version("2027.1231.12").as_deref(), Some("2027.1231.12"));
         assert_eq!(fnos_manifest_version("2027.1.1"), None);
         assert_eq!(fnos_manifest_version("v2027.01.01.9"), None);
     }
