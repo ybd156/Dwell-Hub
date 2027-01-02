@@ -184,7 +184,7 @@ tools/                      前端冒烟/交互回归/宽屏巡检/截图脚本�
 
 ```bash
 cd hub && source ./env.sh
-cargo test --workspace --offline          # 348 passed, 0 failed, 2 ignored
+cargo test --workspace --offline          # 399 passed, 0 failed, 2 ignored
 cargo clippy --workspace --all-targets -- -D warnings
 cargo build --release -p dwelld
 

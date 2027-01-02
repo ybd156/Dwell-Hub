@@ -165,7 +165,7 @@ cargo build -p dwelld
 
 ```bash
 cd hub && source ./env.sh
-cargo test --workspace                                   # 348 passed, 0 failed, 2 ignored
+cargo test --workspace                                   # 399 passed, 0 failed, 2 ignored
 cargo clippy --workspace --all-targets -- -D warnings    # 0 警告
 cargo build --release -p dwelld
 node scripts/e2e-sim.mjs target/release/dwelld            # 模拟家居端到端验收，报告写入 target/e2e-sim-report.json
@@ -175,7 +175,7 @@ node scripts/e2e-sim.mjs target/release/dwelld            # 模拟家居端到�
 
 | 指标 | 结果 |
 |---|---|
-| `cargo test --workspace` | **348 passed / 0 failed / 2 ignored**（含应用层持久化、场景执行、自动化边沿/定时、安防消息、并发读、账号绑定、摄像头等回归；2 项 ignored 为需外部环境的用例） |
+| `cargo test --workspace` | **399 passed / 0 failed / 2 ignored**（含应用层持久化、场景执行、自动化边沿/定时、安防消息、并发读、账号绑定、摄像头等回归；2 项 ignored 为需外部环境的用例） |
 | `cargo clippy --workspace --all-targets -- -D warnings` | 0 警告 |
 | e2e（模拟家居） | **39 / 39 通过** |
 | 命令往返延迟（release 构建，回环，每生态串行 30 次共 90 次） | 米家 P50 43.9 ms / P95 44.5 ms；美的 P50 0.6 ms / P95 1.2 ms；格力 P50 0.5 ms / P95 0.6 ms；整体 P50 0.6 ms / P95 44.4 ms / max 44.5 ms（目标 < 150 ms） |
