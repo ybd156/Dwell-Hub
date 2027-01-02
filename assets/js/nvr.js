@@ -452,7 +452,6 @@
     reload: reload,
     state: N
   };
-  QJV.nvr = function () { return QJ.nvr.view(); };
   if (QJ.registerModule) {
     QJ.registerModule({
       id: 'nvr', route: 'nvr', title: 'NVR 录像中心', view: QJ.nvr.view,

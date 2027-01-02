@@ -147,11 +147,15 @@ assets/css/                 tokens / app / responsive：暖白底 + 松绿主色
 assets/js/
   data.js                   状态层：生态、类型、房间预设与动作（不含演示数据）
   bridge.js                 中枢桥接：健康探测、快照/WS 同步、命令队列、离线状态
-  views-core.js             首页、房间、设备列表、设备详情
-  views-more.js             安防、能源、消息、我的、家庭、生态、账号绑定、添加设备
-  cameras-live.js           摄像头实时页：MSE 预览、云台、预置位、录像回放、对讲
-  onboarding.js             首次配置引导 + 系统更新页（版本说明、检查/安装更新）
-  app.js                    路由、渲染、事件委托、弹层/toast
+  registry.js               模块注册表：路由、底部 Tab、侧栏、我的菜单、安防入口的唯一来源
+  core/ui.js                共享 UI 工具：转义、图标、富设备行、消息行
+  views/                    每页一模块：home / room / devices / device / camera / smart / security /
+                            energy / messages / me / accounts / family / ecosystems / add
+  nvr.js                    NVR 录像中心模块：实时网格、24h 时间轴、事件、录像设置
+  remote-live.js            远程访问模块：自托管 relay 配置与状态
+  cameras-live.js           摄像头实时能力：MSE 预览、云台、预置位、添加表单
+  onboarding.js             首次配置引导 + 系统更新页（注册 update 模块）
+  app.js                    路由解析、渲染、事件委托、弹层/toast（不硬编码任何页面）
 assets/css/onboarding.css   引导与更新页样式
 fnos/dwellhub/              飞牛 OS 原生应用包源：manifest、图标、cmd/* 生命周期、wizard/*、config/*
 scripts/

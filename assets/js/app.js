@@ -15,9 +15,8 @@
   var app = document.getElementById('app'), view = document.getElementById('view'), tabbar = document.getElementById('tabbar'), sidebar = document.getElementById('sidebar');
   var sheetRoot = document.getElementById('sheet-root'), toastRoot = document.getElementById('toast-root');
 
-  var TABS = [['home', 'home', '首页'], ['smart', 'sparkles', '智能'], ['security', 'shield-check', '安防'], ['energy', 'bolt', '能源'], ['me', 'user', '我的']];
-  var TAB_OF = { home: 1, smart: 1, security: 1, energy: 1, me: 1 };
-  var ROUTES = ['home', 'room', 'devices', 'device', 'camera', 'smart', 'security', 'energy', 'messages', 'me', 'family', 'ecosystems', 'accounts', 'add', 'update', 'remote'].concat(QJ.moduleRouteNames ? QJ.moduleRouteNames() : []);
+  /* 路由与导航全部来自模块注册表；app.js 不再硬编码任何页面名 */
+  var ROUTES = QJ.moduleRouteNames();
 
   var current = { name: '', param: '', hash: '' };
   var stack = [], pending = 'push';
@@ -108,7 +107,7 @@
 
   function autoSheet() {
     return '<h3>新建自动化</h3><p class="sheet-sub">选一个模板，创建后立即启用，并在家庭中枢本地运行。</p>'
-      + QJV.AUTO_TPL.filter(function (t) { return !(QJ.live && QJ.live.mode === 'live') || (QJ.live.supportsTemplate && QJ.live.supportsTemplate(t.key)); }).map(function (t) {
+      + QJ.AUTO_TPL.filter(function (t) { return !(QJ.live && QJ.live.mode === 'live') || (QJ.live.supportsTemplate && QJ.live.supportsTemplate(t.key)); }).map(function (t) {
         return '<button class="sheet-opt" data-act="auto-pick" data-tpl="' + t.key + '">' + tile(t, t.icon) + '<div><b>' + t.name + '</b><span>' + t.desc + '</span></div>' + QJ.ic('plus', 'chev') + '</button>';
       }).join('');
   }
@@ -181,7 +180,7 @@
   function authName() { return (QJ.live && QJ.live.auth && QJ.live.auth.username) || '本机管理员'; }
 
   function paint(keep, resetScroll) {
-    var r = current, fn = QJV[r.name] || QJV.home;
+    var r = current, mod = QJ.module(r.name) || QJ.module('home');
     /* 未连接家庭中枢：不渲染任何本地演示数据，只显示连接引导；中枢恢复后由 bridge 触发重绘 */
     if (!liveNow()) {
       if (QJ.camLive) QJ.camLive.stop();
@@ -207,20 +206,12 @@
       app.classList.remove('has-tabs');
       return;
     }
-    /* 实时摄像头页：正在播放时，中枢推送触发的重绘不能重建 DOM，否则视频流会被打断 */
+    /* 模块可声明 keepAlive(param)：实时视频播放期间，中枢推送触发的重绘不重建 DOM */
     if (QJ.camLive) {
-      if (keep && r.name === 'camera' && QJ.camLive.keepView(r.param)) return;
+      if (keep && mod.keepAlive && mod.keepAlive(r.param)) return;
       QJ.camLive.stop();
     }
-    var html;
-    if (r.name === 'camera') {
-      /* 真机走实时预览页；演示模式没有这个路由入口，兜底按设备详情渲染 */
-      var camDev = QJ.getDevice(r.param);
-      html = (liveNow() && QJ.camLive) ? QJ.camLive.view(r.param)
-        : (QJV.camera && camDev ? QJV.camera(camDev) : '<div class="empty">' + QJ.ic('device-cctv') + '<b>没有找到这个摄像头</b><span>它可能已被移除</span></div>');
-    } else {
-      html = (r.name === 'room' || r.name === 'device') ? fn(r.param) : fn();
-    }
+    var html = mod.view(r.param);
     var st = keep ? view.scrollTop : (scrollMem[r.hash] || 0);
     view.innerHTML = '<div class="page' + (keep ? ' no-anim' : '') + '">' + html + '</div>';
     /* 三端适配钩子：当前路由 / 设备类型挂到 #app 上，responsive.css 据此切换布局 */
@@ -233,7 +224,7 @@
       if (dev) app.classList.add('type-' + dev.type);
     }
     if (r.name === 'camera') app.classList.add('type-camera');
-    var isTab = !!TAB_OF[r.name];
+    var isTab = !!QJ.tabRoutes()[r.name];
     tabbar.style.display = isTab ? 'flex' : 'none';
     app.classList.toggle('has-tabs', isTab);
     updateTabs();
@@ -361,9 +352,9 @@
       d.ct = +ct.value;
       if (d.rgb) d.colorMode = 'white';
       var lab = document.getElementById('ct-val');
-      if (lab) lab.textContent = QJV.lightCtLabel(d);
+      if (lab) lab.textContent = QJ.lightCtLabel(d);
       var hero = document.getElementById('light-hero');
-      if (hero) hero.style.setProperty('--lcolor', QJV.lightAccent(d));
+      if (hero) hero.style.setProperty('--lcolor', QJ.lightAccent(d));
       var cv = document.getElementById('color-val');
       if (cv) cv.textContent = '白光模式';
       var sel = view.querySelectorAll('.swatch.sel');
@@ -1132,7 +1123,7 @@
       }
       case 'auto-pick': {
         var key2 = el.getAttribute('data-tpl'), tpl = null;
-        QJV.AUTO_TPL.forEach(function (t) { if (t.key === key2) tpl = t; });
+        QJ.AUTO_TPL.forEach(function (t) { if (t.key === key2) tpl = t; });
         if (!tpl) break;
         if (QJ.live && QJ.live.mode === 'live') {
           QJ.live.createFromTemplate(tpl).then(function (a) {
@@ -1250,7 +1241,7 @@
       var inp = document.getElementById('dev-search');
       if (inp) { inp.value = ''; inp.focus(); }
       var list = document.getElementById('dev-list');
-      if (list) list.innerHTML = QJV.deviceList();
+      if (list) list.innerHTML = QJ.deviceList();
       el.classList.remove('show');
       return;
     }
@@ -1265,7 +1256,7 @@
     if (t.id === 'dev-search') {
       QJS.devQuery = t.value;
       var list = document.getElementById('dev-list');
-      if (list) list.innerHTML = QJV.deviceList();
+      if (list) list.innerHTML = QJ.deviceList();
       var c = document.getElementById('search-clear');
       if (c) c.classList.toggle('show', !!t.value);
     } else if (t.id === 'add-name' && QJS.addFlow) {
@@ -1301,9 +1292,7 @@
   });
 
   /* ---------------- 启动 ---------------- */
-  tabbar.innerHTML = TABS.map(function (t) {
-    return '<button class="tab" data-go="#/' + t[0] + '" data-tab="' + t[0] + '"><span class="tab-ic">' + QJ.ic(t[1]) + '</span>' + t[2] + '</button>';
-  }).join('');
+  tabbar.innerHTML = QJ.renderTabbar();
   var wide = window.matchMedia('(min-width: 768px)');
   function renderSidebar() {
     if (!sidebar) return;
@@ -1320,9 +1309,7 @@
       + '<div class="sb-brand">' + QJ.brandMark('sb-logo') + '<span class="sb-brand-text"><b>栖居</b><em>全屋智能</em></span></div>'
       + '<button class="sb-home" data-go="#/family" aria-label="' + QJ.esc(homeTitle) + '"><span class="sb-home-ic">' + ic('home-2') + '</span><span class="sb-home-text"><b>' + QJ.esc(homeTitle) + '</b><small><i style="background:' + L.dot + '"></i>' + L.label + '</small></span></button>'
       + ((QJ.homesLive && QJ.homesLive.sidebarSection) ? QJ.homesLive.sidebarSection() : '') + '<div class="sb-label">导航</div>'
-      + '<nav class="sb-nav" aria-label="主导航">' + TABS.map(function (t) {
-        return '<button class="sb-item" data-go="#/' + t[0] + '" data-tab="' + t[0] + '"><span class="sb-ic">' + ic(t[1]) + '</span><span class="sb-text">' + t[2] + '</span></button>';
-      }).join('') + (QJ.renderSidebarModules ? QJ.renderSidebarModules() : '') + '</nav>'
+      + '<nav class="sb-nav" aria-label="主导航">' + QJ.renderSidebarMain() + QJ.renderSidebarModules() + '</nav>'
       + '<div class="sb-foot">'
       + '<div class="sb-hub"><span class="sb-hub-dot" style="background:' + L.dot + '"></span><div><b>家庭中枢</b><small>' + L.hubSub + '</small></div></div>'
       + '<button class="sb-user" data-go="#/me" aria-label="我的账户"><span class="sb-avatar">' + QJ.esc(avatarChar) + '</span><span class="sb-user-text"><b>' + userName + '</b><small>' + userRole + '</small></span><span class="sb-user-chev">' + ic('chevron-right') + '</span></button>'

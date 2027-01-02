@@ -1,299 +1,9 @@
-/* 栖居 Dwell-Hub — 视图层（一）：基础组件 / 首页 / 房间 / 设备 / 灯光 / 空调 / 窗帘 / 插座 / 传感器 */
+/* 栖居 Dwell-Hub · 设备详情模块：灯光 / 空调 / 热水器 / 窗帘 / 插座 / 传感器 */
 (function () {
   'use strict';
-  var QJ = window.QJ;
-  var QJV = window.QJV = window.QJV || {};
-  var QJS = window.QJS = window.QJS || {
-    devCat: 'all', devQuery: '', smartTab: 'scenes',
-    addFlow: null, cam: {}, lastRun: null,
-    settings: { notify: true, dnd: false }
-  };
-
-  function ic(n, c) { return QJ.ic(n, c); }
-  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (m) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]; }); }
-  QJ.esc = esc;
-  function f(n) { return Number(n).toFixed(1); }
-  function pad2(n) { return (n < 10 ? '0' : '') + n; }
-
-  function ecoTag(id) {
-    var e = QJ.eco(id);
-    return '<span class="eco-tag"><i class="eb" style="--eb:' + e.color + '">' + e.short + '</i>' + e.name + '</span>';
-  }
-  function tile(tm, icon, style) {
-    return '<div class="icon-tile" style="--tb:' + tm.bg + ';--tc:' + tm.color + ';' + (style || '') + '">' + ic(icon) + '</div>';
-  }
-  function sw(d, sm, field) {
-    field = field || 'on';
-    var ch = field === 'on2' ? '2' : field === 'on3' ? '3' : '';
-    var on = (d.type === 'curtain' && field === 'on') ? (+d.pos >= 50) : !!d[field];
-    var cls = 'sw ' + (sm ? 'sm ' : '') + (on ? 'on' : '');
-    return '<button class="' + cls + '" data-toggle="' + d.id + '"' + (ch ? ' data-ch="' + ch + '"' : '') + (d.offline ? ' disabled' : '') + ' aria-label="开关 ' + esc(d.name) + (ch ? ' 第' + ch + '路' : '') + '" aria-pressed="' + on + '"></button>';
-  }
-  function isToggleType(t) { return t === 'light' || t === 'ac' || t === 'plug' || t === 'switch' || t === 'water_heater'; }
-  function liveMode() { return !!(QJ.live && QJ.live.mode === 'live'); }
-  function hhmm(ts) { var t = new Date(ts); return pad2(t.getHours()) + ':' + pad2(t.getMinutes()); }
-
-  /* 设备行：类型/品牌/房间标签 + 在线状态 + 状态摘要 + 按类型区分的次级指标与快捷控制。
-     仍保持列表节奏（单行图标 + 三行紧凑信息 + 右侧开关/箭头），普通 .drow（如房间列表行）不受影响。 */
-  function devOnline(d) { return !d.offline && d.online !== false; }
-  function devRoomName(d) { var r = QJ.room(d.room); return r ? r.name : (d.room || '未分配房间'); }
-  function devChip(icon, text, cls) {
-    return '<span class="drow-chip' + (cls ? ' ' + cls : '') + '">' + (icon ? ic(icon) : '') + '<span>' + esc(text) + '</span></span>';
-  }
-  function batteryIcon(pct) {
-    var n = +pct || 0;
-    return n >= 80 ? 'battery-4' : n >= 45 ? 'battery-3' : 'battery';
-  }
-  function deviceRow(d) {
-    var tm = QJ.typeMeta(d), icon = d.icon || tm.icon;
-    var online = devOnline(d);
-    var rname = devRoomName(d);
-    var summary = QJ.summaryOf(d);
-    var chips = '', quick = '', meter = '';
-
-    if (d.type === 'sensor') {
-      // 传感器：无开关，补充电量等次级指标
-      if (d.battery != null) chips += devChip(batteryIcon(d.battery), d.battery + '%', (+d.battery <= 20) ? 'warn' : '');
-    } else if (d.type === 'plug' || d.type === 'switch') {
-      // 插座/开关：功率已在摘要里（summaryOf），这里只给多路开关补分路快捷开关
-      var gangs = [];
-      if (d.caps && d.caps.indexOf('power2') >= 0) gangs.push(['2', 'on2']);
-      if (d.caps && d.caps.indexOf('power3') >= 0) gangs.push(['3', 'on3']);
-      if (gangs.length && online) {
-        quick = '<div class="drow-quick drow-gangs">'
-          + '<button type="button" class="gang-btn' + (d.on ? ' on' : '') + '" data-toggle="' + esc(d.id) + '" data-ch="1" aria-label="开关 ' + esc(d.name) + ' 第1路" aria-pressed="' + !!d.on + '">1 路</button>'
-          + gangs.map(function (g) {
-            return '<button type="button" class="gang-btn' + (d[g[1]] ? ' on' : '') + '" data-toggle="' + esc(d.id) + '" data-ch="' + g[0] + '" aria-label="开关 ' + esc(d.name) + ' 第' + g[0] + '路" aria-pressed="' + !!d[g[1]] + '">' + g[0] + ' 路</button>';
-          }).join('')
-          + '</div>';
-      }
-    } else if (d.type === 'ac') {
-      // 空调：开机时摘要里没有室温，单独补一个室温 chip；关机时摘要已含「室温 x°C」，不重复展示
-      if (d.indoor != null && d.on && !d.stateUnknown) chips += devChip('temperature', d.indoor + '°C');
-      quick = '<div class="drow-quick drow-step-wrap">'
-        + '<button type="button" class="step-btn" data-quick="ac-dec" data-id="' + esc(d.id) + '" aria-label="调低 ' + esc(d.name) + ' 温度"' + (online ? '' : ' disabled') + '>' + ic('minus') + '</button>'
-        + '<span class="drow-step-val" aria-live="polite">' + d.target + '°C</span>'
-        + '<button type="button" class="step-btn" data-quick="ac-inc" data-id="' + esc(d.id) + '" aria-label="调高 ' + esc(d.name) + ' 温度"' + (online ? '' : ' disabled') + '>' + ic('plus') + '</button>'
-        + '</div>';
-    } else if (d.type === 'light') {
-      // 灯：点亮时给出亮度滑块；不支持亮度调节的灯退化为静态亮度条
-      var bri = Math.max(0, Math.min(100, Number(d.bri) || 0));
-      var canBri = online && d.on && !d.stateUnknown && (!d.caps || !d.caps.length || d.caps.indexOf('brightness') >= 0);
-      if (canBri) {
-        quick = '<div class="drow-quick drow-bri-wrap">' + ic('sun', 'q-ic')
-          + '<input type="range" class="drow-range" data-bri="' + esc(d.id) + '" min="1" max="100" step="1" value="' + bri + '" style="--val:' + bri + '%" aria-label="' + esc(d.name) + ' 亮度">'
-          + '<span class="drow-range-val">' + bri + '%</span></div>';
-      } else if (online && d.on && !d.stateUnknown) {
-        meter = '<div class="drow-meter" aria-hidden="true"><i style="width:' + bri + '%"></i></div>';
-      }
-    } else if (d.type === 'curtain') {
-      // 窗帘：开合进度条 + 右侧开关（全开/全关）
-      if (online) meter = '<div class="drow-meter is-curtain" aria-hidden="true"><i style="width:' + Math.max(0, Math.min(100, Number(d.pos) || 0)) + '%"></i></div>';
-    }
-
-    var end;
-    if (isToggleType(d.type) || d.type === 'curtain') end = sw(d, false) + ic('chevron-right', 'chev');
-    else if (d.type === 'camera') end = (online ? '<span class="live-pill"><i></i>直播</span>' : '<span class="offline-tag">离线</span>') + ic('chevron-right', 'chev');
-    else end = ic('chevron-right', 'chev');
-
-    return '<div class="drow drow-rich" data-go="#/device/' + esc(d.id) + '" role="button" tabindex="0"' + (online ? '' : ' data-offline="1"') + '>'
-      + tile(tm, icon)
-      + '<div class="drow-main">'
-      + '<div class="drow-name"><span class="drow-title">' + esc(d.name) + '</span>' + (d.sub ? '<span class="sub">' + esc(d.sub) + '</span>' : '')
-      + '<span class="drow-status ' + (online ? 'on' : 'off') + '"><i></i>' + (online ? '在线' : '离线') + '</span></div>'
-      + '<div class="drow-tags"><span class="drow-type" style="--tc:' + tm.color + ';--tb:' + tm.bg + '">' + esc(tm.label) + '</span>' + ecoTag(d.eco)
-      + '<span class="drow-room">' + ic('home-2') + '<span>' + esc(rname) + '</span></span></div>'
-      + '<div class="drow-sub"><span class="drow-sum">' + esc(summary) + '</span>' + chips + '</div>'
-      + quick + meter
-      + '</div>'
-      + '<div class="drow-end">' + end + '</div></div>';
-  }
-
-  /* 设备行快捷控制（亮度滑块 / 空调温度步进）：
-     事件在 #view 层截住并 stopPropagation，避免冒泡到 app.js 的 [data-go] 委托触发详情跳转；
-     开关仍走原有的 [data-toggle] 委托，分路开关复用 data-toggle + data-ch。 */
-  function setRangeFill(el) { if (el && el.style) el.style.setProperty('--val', el.value + '%'); }
-  function stepAcTarget(id, delta, btn) {
-    var d = QJ.getDevice(id);
-    if (!d || d.type !== 'ac' || d.offline) return;
-    var cur = Number(d.target);
-    if (!isFinite(cur)) cur = 26;
-    var next = Math.max(16, Math.min(30, Math.round(cur) + delta));
-    if (next === cur) return;
-    d.target = next;
-    QJ.save();
-    var val = btn && btn.parentNode && btn.parentNode.querySelector('.drow-step-val');
-    if (val) val.textContent = next + '°C';
-  }
-  var drowView = document.getElementById('view');
-  if (drowView) {
-    drowView.addEventListener('click', function (e) {
-      var t = e.target;
-      if (!t || !t.closest) return;
-      if (t.closest('.drow-range[data-bri]')) { e.stopPropagation(); return; }
-      var q = t.closest('[data-quick]');
-      if (!q) return;
-      e.preventDefault();
-      e.stopPropagation();
-      var act = q.getAttribute('data-quick');
-      if (act === 'ac-dec' || act === 'ac-inc') stepAcTarget(q.getAttribute('data-id'), act === 'ac-inc' ? 1 : -1, q);
-    });
-    drowView.addEventListener('input', function (e) {
-      var t = e.target;
-      if (!t || !t.classList || !t.classList.contains('drow-range')) return;
-      setRangeFill(t);
-      var val = t.parentNode && t.parentNode.querySelector('.drow-range-val');
-      if (val) val.textContent = t.value + '%';
-    });
-    drowView.addEventListener('change', function (e) {
-      var t = e.target;
-      if (!t || !t.classList || !t.classList.contains('drow-range')) return;
-      var d = QJ.getDevice(t.getAttribute('data-bri'));
-      if (!d || d.type !== 'light' || d.offline) return;
-      var v = Math.max(1, Math.min(100, Math.round(Number(t.value) || 1)));
-      t.value = v;
-      setRangeFill(t);
-      var val = t.parentNode && t.parentNode.querySelector('.drow-range-val');
-      if (val) val.textContent = v + '%';
-      if (d.bri === v) return;
-      d.bri = v;
-      QJ.save();
-    });
-  }
-
-  function notFound(what) {
-    return '<div class="nav"><button class="nav-btn" data-back aria-label="返回">' + ic('arrow-left') + '</button><span class="nav-title">' + what + '</span><span class="nav-right"></span></div>'
-      + '<div class="empty">' + ic('alert-triangle') + '<b>没有找到这个' + what + '</b><span>它可能已被移除</span></div>';
-  }
-
-  /* ================================================================ 首页 */
-  function qcard(d) {
-    var tm = QJ.typeMeta(d), on = QJ.isOn(d);
-    return '<div class="qcard ' + (on ? '' : 'off') + '" data-go="#/device/' + d.id + '" role="button" tabindex="0">'
-      + '<div class="qcard-top">' + tile(tm, d.icon || tm.icon) + sw(d, true) + '</div>'
-      + '<div class="qcard-name">' + esc(d.name) + '</div><div class="qcard-state">' + esc(QJ.summaryOf(d)) + '</div></div>';
-  }
-
-  function roomCard(r) {
-    var ds = QJ.devicesInRoom(r.id);
-    var on = ds.filter(function (d) { return QJ.isOn(d) && d.type !== 'sensor' && d.type !== 'camera' && d.type !== 'nvr'; }).length;
-    var rt = QJ.roomTemp(r.id);
-    return '<button class="room-card" data-go="#/room/' + r.id + '" style="--rt:' + r.tint + ';--rc:' + r.color + '">'
-      + (on ? '<span class="room-on">' + on + ' 台运行</span>' : '')
-      + '<div class="icon-tile">' + ic(r.icon) + '</div>' + ic(r.icon, 'room-ghost')
-      + '<div class="room-name">' + r.name + '</div>'
-      + '<div class="room-sub"><span>' + ds.length + ' 台设备</span><i></i>' + (rt.temp != null ? '<span class="num">' + rt.temp + '°</span>' : '<span>' + '无传感器' + '</span>') + '</div></button>';
-  }
-
-  QJV.home = function () {
-    var st = QJ.store, p = QJ.nowParts();
-    var rt = QJ.roomTemp('living');
-    var total = st.devices.length, online = QJ.onlineCount(), active = QJ.activeCount();
-    var ecoN = QJ.ECO_ORDER.filter(function (k) { return QJ.ecoDeviceCount(k) > 0; }).length;
-    var sec = QJ.SECURITY[st.security] || QJ.SECURITY.home;
-    var unread = QJ.unreadCount();
-    var live = liveMode();
-    var homeTitle = (QJ.live && QJ.live.homeName) || '我的家';
-    var avatarChar = homeTitle.slice(0, 1) || '家';
-    var quick = st.devices.filter(function (d) { return isToggleType(d.type); }).slice(0, 6);
-    var L = QJ.live && QJ.live.status ? QJ.live.status() : { mode: 'connecting', dot: '#F2C572' };
-    var heroStatus = L.simulated ? (QJ.live.wsState === 'open' ? '模拟中枢 · 非真机' : '模拟中枢重连中…') : (QJ.live.wsState === 'open' ? '中枢已连接' : '中枢重连中…');
-    var heroDot = L.dot || '#F2C572';
-    var heroMeta = rt.temp != null
-      ? '<div class="hero-cond">客厅 · ' + (rt.src === 'ac' ? '实时温度（来自空调传感器）' : '实时温湿度') + '</div><div class="hero-sub">' + (rt.hum != null ? '湿度 ' + rt.hum + '%' : '接入温湿度计后显示湿度') + '</div>'
-      : '<div class="hero-cond">客厅 · 暂无环境传感器</div><div class="hero-sub">接入温湿度计后显示室内温湿度</div>';
-
-    /* 手机：home-cols / home-main / home-side 均为 display:contents，子节点顺序即原手机顺序；宽屏由 responsive.css 还原为左右两栏 */
-    return '<div class="home-head"><div><div class="eyebrow">' + p.date + ' ' + p.weekday + '' + '</div><h1 class="greet">' + p.greet + '' + '</h1></div>'
-      + '<div class="head-actions"><button class="round-btn" data-go="#/messages" aria-label="消息">' + ic('bell') + (unread ? '<span class="dot-badge">' + unread + '</span>' : '') + '</button><button class="avatar" data-go="#/me" aria-label="我的">' + avatarChar + '</button></div></div>'
-
-      + '<div class="home-cols"><div class="home-main">'
-      + '<section class="hero"><div class="hero-glow g1"></div><div class="hero-glow g2"></div>'
-      + '<div class="hero-top"><span class="hero-home"><i class="hero-dot" style="background:' + heroDot + ';box-shadow:0 0 0 3px ' + heroDot + '33"></i>' + esc(homeTitle) + ' · ' + heroStatus + '</span><button class="hero-sec" data-go="#/security">' + ic(sec.icon) + sec.label + '</button></div>'
-      + '<div class="hero-main"><div class="hero-temp">' + (rt.temp != null ? '<span class="num">' + rt.temp + '</span><span class="unit">°C</span>' : '<span class="num">--</span>') + '</div><div class="hero-meta">' + heroMeta + '</div></div>'
-      + '<div class="hero-stats"><div class="hstat"><b>' + online + '<span>/' + total + '</span></b><em>设备在线</em></div><div class="hstat"><b>' + active + '</b><em>正在运行</em></div><div class="hstat"><b>' + ecoN + '</b><em>生态已接入</em></div></div>'
-      + '</section>'
-
-      + '<div class="sec-head"><h2 class="sec-title">快捷场景</h2><button class="sec-more" data-go="#/smart">全部 ' + ic('chevron-right') + '</button></div>'
-      + '<div class="scenes-scroll' + (QJ.SCENES.length ? '' : ' is-empty') + '">' + (QJ.SCENES.length ? QJ.SCENES.map(function (sc) {
-        var done = QJS.lastRun && QJS.lastRun.id === sc.id;
-        return '<button class="scene-pill ' + (done ? 'done' : '') + '" data-act="run-scene" data-id="' + sc.id + '"><span class="sp-ic" style="--sb:' + sc.bg + ';--sc:' + sc.color + '">' + ic(done ? 'check' : sc.icon) + '</span><span>' + sc.name + '</span></button>';
-      }).join('') : '<button class="tip-card" data-go="#/smart">' + ic('sparkles') + '<span>还没有场景。去「智能」创建，或从模板添加自动化。</span></button>') + '</div>'
-
-      + '<div class="sec-head sh-rooms"><h2 class="sec-title">房间</h2><button class="sec-more" data-go="#/devices">全部设备 ' + ic('chevron-right') + '</button></div>'
-      + '<div class="room-grid' + (QJ.ROOMS.length ? '' : ' is-empty') + '">' + (QJ.ROOMS.length ? QJ.ROOMS.map(roomCard).join('')
-        : '<button class="tip-card" data-go="#/add">' + ic('home-2') + '<span>还没有房间。绑定生态并接入设备后，房间会按设备的归属自动生成。</span></button>') + '</div>'
-      + '</div><div class="home-side">'
-
-      + '<div class="sec-head"><h2 class="sec-title">常用设备</h2><span class="sec-note">' + active + ' 台运行中</span></div>'
-      + '<div class="quick-scroll' + (quick.length ? '' : ' is-empty') + '">' + (quick.length ? quick.map(qcard).join('')
-        : '<button class="tip-card" data-go="#/add">' + ic('plus') + '<span>还没有可快捷控制的设备。先到「添加设备」绑定生态，设备会出现在这里。</span></button>') + '</div>'
-
-      + (live ? '' : '<button class="energy-strip" data-go="#/energy"><div class="icon-tile">' + ic('bolt') + '</div><div class="es-main"><div class="es-title">今日用电 · 较昨日 -17%</div><div class="es-val"><span class="num">6.8</span> 度 · ¥4.35</div></div>'
-      + ic('chevron-right', 'chev') + '</button>')
-      + '</div></div>';
-  };
-
-  /* ================================================================ 房间详情 */
-  QJV.room = function (rid) {
-    var r = QJ.room(rid);
-    if (!r) return notFound('房间');
-    var ds = QJ.devicesInRoom(rid);
-    var rt = QJ.roomTemp(rid);
-    var online = ds.filter(function (d) { return !d.offline && d.online !== false; }).length;
-    var related = QJ.SCENES.filter(function (sc) { return sc.actions.some(function (a) { var d = QJ.getDevice(a.id); return d && d.room === rid; }); }).slice(0, 4);
-    var order = [['light', '灯光'], ['ac', '空调'], ['water_heater', '热水器'], ['curtain', '窗帘'], ['plug', '插座'], ['switch', '开关'], ['sensor', '传感器'], ['camera', '摄像头'], ['nvr', '录像机']];
-    var groups = '';
-    order.forEach(function (pair) {
-      var list = ds.filter(function (d) { return d.type === pair[0]; });
-      if (!list.length) return;
-      groups += '<div class="group"><div class="group-head">' + pair[1] + '<span>' + list.length + '</span></div><div class="card list">' + list.map(deviceRow).join('') + '</div></div>';
-    });
-    return '<div class="nav"><button class="nav-btn" data-back aria-label="返回">' + ic('arrow-left') + '</button><span class="nav-title">' + r.name + '</span><span class="nav-right"></span></div>'
-      + '<section class="room-hero" style="--rt:' + r.tint + ';--rc:' + r.color + '"><div><div class="rh-eyebrow">' + ds.length + ' 台设备 · ' + online + ' 在线</div><div class="rh-name">' + r.name + '</div>'
-      + '<div class="rh-env">' + (rt.temp != null ? '<span class="num">' + rt.temp + '</span>°C<i></i>' + (rt.hum != null ? '湿度 ' + rt.hum + '%' : (rt.src === 'ac' ? '来自空调传感器' : '实时温度')) : '暂无环境传感器') + '</div></div><div class="rh-icon">' + ic(r.icon) + '</div></section>'
-      + (related.length ? '<div class="sec-head"><h2 class="sec-title">快捷场景</h2><span class="sec-note">一键联动本房间</span></div><div class="chips-scroll">' + related.map(function (sc) {
-        return '<button class="chip-btn" data-act="run-scene" data-id="' + sc.id + '" style="--sc:' + sc.color + '">' + ic(sc.icon) + sc.name + '</button>';
-      }).join('') + '</div>' : '')
-      + groups;
-  };
-
-  /* ================================================================ 设备列表 */
-  var CATS = [['all', '全部'], ['light', '灯光'], ['ac', '空调'], ['water', '热水器'], ['curtain', '窗帘'], ['plug', '插座'], ['sensor', '传感器'], ['security', '安防']];
-  function devMatch(d) {
-    var cat = QJS.devCat;
-    if (cat === 'plug' && !(d.type === 'plug' || d.type === 'switch')) return false;
-    if (cat === 'sensor' && d.type !== 'sensor') return false;
-    if (cat === 'security' && !(d.type === 'camera' || d.type === 'nvr')) return false;
-    if (cat === 'water' && d.type !== 'water_heater') return false;
-    if ((cat === 'light' || cat === 'ac' || cat === 'curtain') && d.type !== cat) return false;
-    var q = (QJS.devQuery || '').trim().toLowerCase();
-    if (q) {
-      var hay = (d.name + ' ' + (d.model || '') + ' ' + QJ.room(d.room).name + ' ' + QJ.eco(d.eco).name).toLowerCase();
-      if (hay.indexOf(q) < 0) return false;
-    }
-    return true;
-  }
-  QJV.deviceList = function () {
-    var groups = '';
-    QJ.ROOMS.forEach(function (r) {
-      var list = QJ.store.devices.filter(function (d) { return d.room === r.id && devMatch(d); });
-      if (!list.length) return;
-      groups += '<div class="group"><div class="group-head">' + r.name + '<span>' + list.length + '</span></div><div class="card list">' + list.map(deviceRow).join('') + '</div></div>';
-    });
-    if (!groups) return '<div class="empty">' + ic('search') + '<b>没有找到相关设备</b><span>换个关键词，或切换到「全部」分类看看</span></div>';
-    return groups;
-  };
-  QJV.devices = function () {
-    var total = QJ.store.devices.length, online = QJ.onlineCount();
-    var ecoN = QJ.ECO_ORDER.filter(function (k) { return QJ.ecoDeviceCount(k) > 0; }).length;
-    return '<div class="page-head"><div><div class="eyebrow">全屋设备</div><h1 class="page-title">设备</h1></div><button class="round-btn" data-go="#/add" aria-label="添加设备">' + ic('plus') + '</button></div>'
-      + '<div class="search">' + ic('search') + '<input id="dev-search" type="search" placeholder="搜索设备、品牌或房间" autocomplete="off" value="' + esc(QJS.devQuery) + '"><button class="search-clear ' + (QJS.devQuery ? 'show' : '') + '" id="search-clear" aria-label="清空">' + ic('x') + '</button></div>'
-      + '<div class="cats">' + CATS.map(function (c) { return '<button class="cat ' + (QJS.devCat === c[0] ? 'active' : '') + '" data-act="dev-cat" data-cat="' + c[0] + '">' + c[1] + '</button>'; }).join('') + '</div>'
-      + '<div class="dev-meta-line">共 <b>' + total + '</b> 台 · <b>' + online + '</b> 在线 · <b>' + ecoN + '</b> 个生态</div>'
-      + '<div id="dev-list">' + QJV.deviceList() + '</div>';
-  };
-
+  var QJ = window.QJ, QJV = window.QJV, ui = QJ.ui;
+  var ic = ui.ic, esc = ui.esc, f = ui.f, pad2 = ui.pad2, ecoTag = ui.ecoTag, tile = ui.tile, sw = ui.sw,
+      isToggleType = ui.isToggleType, liveMode = ui.liveMode, hhmm = ui.hhmm, notFound = ui.notFound;
   /* ================================================================ 设备页公共 */
   function devNav(d, right) {
     return '<div class="nav"><button class="nav-btn" data-back aria-label="返回">' + ic('arrow-left') + '</button><span class="nav-title">' + esc(d.name) + '</span><span class="nav-right">' + (right || '') + '</span></div>';
@@ -623,8 +333,11 @@
       + infoCard([['所属房间', QJ.room(d.room).name], ['接入生态', brandRow(d)], ['设备型号', esc(d.model)], fwRow(d, '1.2.6')].concat(netRows(d)));
   }
 
-  /* 导出给 app.js 的内部工具 */
-  QJV._ = { ic: ic, esc: esc, ecoTag: ecoTag, tile: tile, sw: sw, deviceRow: deviceRow, devNav: devNav, offlineBanner: offlineBanner, infoCard: infoCard, brandRow: brandRow, smoothPath: smoothPath, pad2: pad2 };
+  /* 扩展核心 UI 能力对象：设备页公共件与曲线工具 */
+  Object.assign(QJ.ui, { devNav: devNav, offlineBanner: offlineBanner, infoCard: infoCard, brandRow: brandRow, smoothPath: smoothPath });
+  Object.assign(QJV._, QJ.ui);
+  QJ.lightAccent = lightAccent;
+  QJ.lightCtLabel = QJV.lightCtLabel;
 
   QJV.device = function (id) {
     var d = QJ.getDevice(id);
@@ -640,8 +353,8 @@
       case 'curtain': html = renderCurtain(d); break;
       case 'plug': case 'switch': html = renderPlug(d); break;
       case 'sensor': html = renderSensor(d); break;
-      case 'camera': html = QJV.camera(d); break;
-      case 'nvr': html = QJV.nvr(d); break;
+      case 'camera': html = QJ.view('camera', d); break;
+      case 'nvr': html = QJ.view('nvr', d); break;
       default: return notFound('设备');
     }
     // 真实设备在“设备信息”上方附一张能力清单（演示设备保持原样）。
@@ -652,4 +365,5 @@
     }
     return html;
   };
+  QJ.registerModule({ id: 'device', route: 'device', title: '设备详情', view: function (id) { return QJV.device(id); } });
 })();

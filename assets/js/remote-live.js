@@ -242,10 +242,11 @@
     statusHtml: statusHtml
   };
 
-  QJV.remote = function () {
+  function renderRemote() {
     if (!S.loaded && !S.loading) setTimeout(function () { refresh(true); }, 0);
     return pageHtml();
-  };
+  }
+  QJ.registerModule({ id: 'remote', route: 'remote', title: '远程访问', view: renderRemote });
 
   /* 表单输入：只更新内存草稿，不触发整页重绘 */
   document.addEventListener('input', function (e) {

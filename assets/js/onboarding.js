@@ -397,7 +397,7 @@
     }
   }
 
-  QJV.update = function () {
+  function renderUpdate() {
     var u = ob.update;
     var cur = (u && u.current_version) || (QJ.live && QJ.live.version) || '—';
     var head = '<div class="nav"><button class="nav-btn" data-back aria-label="返回">' + ic('arrow-left') + '</button><span class="nav-title">系统更新</span><span class="nav-right"></span></div>';
@@ -475,7 +475,8 @@
     }
     html += '<p class="ob-foot-note">' + esc('更新包来自 GitHub Releases，通过内置线路获取；安装前会校验 SHA-256，校验不通过不会替换任何文件。飞牛 OS 上由应用中心守护进程负责重启，独立运行时 dwelld 会自行拉起新进程。') + '</p>';
     return html;
-  };
+  }
+  QJ.registerModule({ id: 'update', route: 'update', title: '系统更新', view: renderUpdate });
 
   /* ================================================================ 事件 */
   function onClick(e) {
