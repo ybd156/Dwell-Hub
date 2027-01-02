@@ -1289,6 +1289,53 @@
 
   /* ---------------- 对外接口 ---------------- */
 
+  /* ---------------- 自研设备（ESP32 / ESP8266）与能源模块 ---------------- */
+
+  function apiFail(err) { return { ok: false, message: String((err && err.message) || err) }; }
+
+  live.diyList = function () {
+    return fetchJSON('/api/v1/diy/devices', {}, 8000).then(function (r) {
+      if (r.ok && Array.isArray(r.body)) return { ok: true, list: r.body };
+      return { ok: false, message: apiMessage(r), list: [] };
+    }).catch(function (err) { var f = apiFail(err); f.list = []; return f; });
+  };
+  live.diyPair = function (cfg) {
+    return sendJSON('POST', '/api/v1/diy/devices', cfg, 15000).then(function (r) {
+      return r.ok ? { ok: true, device: r.body } : { ok: false, message: apiMessage(r) };
+    }).catch(apiFail);
+  };
+  live.diyRemove = function (id) {
+    return fetchJSON('/api/v1/diy/devices/' + encodeURIComponent(id), { method: 'DELETE' }, 8000).then(function (r) {
+      return r.ok ? { ok: true } : { ok: false, message: apiMessage(r) };
+    }).catch(apiFail);
+  };
+  live.diyTest = function (id) {
+    return fetchJSON('/api/v1/diy/devices/' + encodeURIComponent(id) + '/test', { method: 'POST' }, 15000).then(function (r) {
+      return r.ok ? { ok: true, device: r.body } : { ok: false, message: apiMessage(r) };
+    }).catch(apiFail);
+  };
+  live.energySummary = function () {
+    return fetchJSON('/api/v1/energy', {}, 8000).then(function (r) {
+      if (r.ok && r.body && typeof r.body.has_data === 'boolean') return { ok: true, summary: r.body };
+      return { ok: false, message: apiMessage(r) };
+    }).catch(apiFail);
+  };
+  live.energyImport = function (text) {
+    return fetchJSON('/api/v1/energy/readings', {
+      method: 'POST', headers: { 'Content-Type': 'text/plain; charset=utf-8' }, body: String(text == null ? '' : text)
+    }, 20000).then(function (r) {
+      return r.ok ? { ok: true, result: r.body } : { ok: false, message: apiMessage(r) };
+    }).catch(apiFail);
+  };
+  live.energyClear = function () {
+    return fetchJSON('/api/v1/energy', { method: 'DELETE' }, 8000).then(function (r) {
+      return r.ok ? { ok: true } : { ok: false, message: apiMessage(r) };
+    }).catch(apiFail);
+  };
+  // 供扩展模块（platform-live.js / cameras-live.js）主动触发整页重绘与提示
+  live.repaint = notify;
+  live.toast = function (msg, warn) { if (hooks.toast) hooks.toast(msg, !!warn); };
+
   live.attach = function (h) {
     hooks.paint = h && h.paint || null;
     hooks.toast = h && h.toast || null;

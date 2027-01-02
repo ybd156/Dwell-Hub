@@ -21,6 +21,8 @@ mod auth;
 mod backend;
 mod cam;
 mod config;
+mod diy;
+mod energy;
 mod error;
 mod metrics;
 mod rest;
@@ -45,9 +47,11 @@ pub use auth::{AccessBody, AccessView, AuthMe, Identity, MemberPolicy};
 pub use backend::{
     AccountBindingView, AccountDiscoverRequest, AccountDiscoverResult, AccountSyncResult,
     AttachDeviceRequest, BindAccountRequest, BindAccountResult, CloudDeviceView, DeviceAddress,
-    DiscoveredAccountDevice, HubBackend, OAuthCompleteRequest, OAuthStartRequest, OAuthStartView,
-    PendingDevice,
+    DiscoveredAccountDevice, EnergyImportResult, HubBackend, OAuthCompleteRequest,
+    OAuthStartRequest, OAuthStartView, PendingDevice,
 };
+pub use dwell_diy::{DiyDeviceConfig, DiyDeviceView, DiyError, DiyPairRequest};
+pub use dwell_energy::{EnergyKind, EnergySummary, Reading};
 pub use dwell_camera::{
     CameraConfig, CameraError, CameraEvent, CameraEventKind, CameraEventRecord, CameraInfo, CameraProfileView,
     CameraStorage, DiscoveredCamera, EventClip, EventFilter, GbConfigView, GbChannel, GbConfig, GbPlatformInfo,
@@ -243,6 +247,14 @@ fn build_router(
         .route("/nvr", get(cam::nvr_overview))
         .route("/nvr/recordings", get(cam::nvr_recordings))
         .route("/nvr/cleanup", post(cam::nvr_cleanup))
+        .route("/diy/devices", get(diy::list_diy_devices).post(diy::post_diy_device))
+        .route("/diy/devices/{id}", delete(diy::delete_diy_device))
+        .route("/diy/devices/{id}/test", post(diy::test_diy_device))
+        .route("/energy", get(energy::get_energy).delete(energy::delete_energy))
+        .route(
+            "/energy/readings",
+            post(energy::post_energy_readings).layer(DefaultBodyLimit::max(2 * 1024 * 1024)),
+        )
         .route("/setup", get(setup::get_setup))
         .route("/setup/complete", post(setup::complete_setup))
         .route("/update", get(update::get_update))

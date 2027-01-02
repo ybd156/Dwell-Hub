@@ -28,6 +28,8 @@ use dwell_core::app::{
 use dwell_core::model::{cap, Ack, AckCode, AdapterEvent, Device, DeviceCommand, DeviceType, Eco};
 use dwell_core::now_ms;
 use dwell_core::registry::{DeviceRegistry, HomeSnapshot, RegistryEvent};
+use dwell_diy::{DiyAdapter, DiyDeviceConfig, DiyDeviceView, DiyError, DiyPairRequest};
+use dwell_energy::{EnergySummary, Reading as EnergyReading};
 use dwell_store::Store;
 
 /// 每个适配器的事件缓冲；适配器在缓冲满时等待，形成背压而不是丢状态。
@@ -38,6 +40,12 @@ pub const CAMERAS_SETTING_KEY: &str = "cameras.config";
 
 /// 飞牛普通成员的访问策略（`denied` / `readonly` / `control`），存于 settings 表。
 pub const ACCESS_SETTING_KEY: &str = "access.members";
+/// 自研（ESP32 / ESP8266）设备配对配置在 settings 表中的键；token 单独加密存 vault，不写在这里。
+pub const DIY_SETTING_KEY: &str = "diy.devices";
+/// 能源读数数组（JSON）在 settings 表中的键。
+pub const ENERGY_SETTING_KEY: &str = "energy.readings";
+/// 本地保存的能源读数上限（按时间保留最新的）。
+const MAX_STORED_ENERGY_READINGS: usize = 100_000;
 
 /// 适配器句柄 + 健康状态读取闭包。
 ///
@@ -108,6 +116,10 @@ pub struct Hub {
     update: Option<Arc<crate::update::UpdateManager>>,
     /// 数据目录（首次配置页展示用）。
     data_dir: Option<std::path::PathBuf>,
+    /// ESP32 / ESP8266 自研设备适配器；模拟模式为 `None`。
+    diy: Option<Arc<DiyAdapter>>,
+    /// 能源读数（手工导入 / 本地计量）；落 SQLite settings `energy.readings`。
+    energy: RwLock<Vec<EnergyReading>>,
 }
 
 impl Hub {
@@ -168,6 +180,17 @@ impl Hub {
             .and_then(|s| s.get_setting(ACCESS_SETTING_KEY).ok().flatten())
             .and_then(|v| dwell_api::MemberPolicy::parse(&v))
             .unwrap_or_default();
+        let energy_readings: Vec<EnergyReading> = store
+            .as_ref()
+            .and_then(|s| s.get_setting(ENERGY_SETTING_KEY).ok().flatten())
+            .and_then(|raw| match serde_json::from_str::<Vec<EnergyReading>>(&raw) {
+                Ok(v) => Some(v),
+                Err(e) => {
+                    warn!(error = %e, "persisted energy readings are unreadable; starting empty");
+                    None
+                }
+            })
+            .unwrap_or_default();
         Self {
             registry,
             adapters: RwLock::new(adapters),
@@ -190,6 +213,8 @@ impl Hub {
             camera_motion_last: std::sync::Mutex::new(HashMap::new()),
             update: None,
             data_dir: None,
+            diy: None,
+            energy: RwLock::new(energy_readings),
         }
     }
 
@@ -229,6 +254,107 @@ impl Hub {
             }
             Err(e) => warn!(error = %e, "序列化摄像头配置失败"),
         }
+    }
+
+    /// 挂载 ESP32 / ESP8266 自研设备适配器，并把它登记到 `Eco::Esp32` 路由。
+    /// 仅应在共享 `Arc` 之前调用；适配器的 `run()` 仍由 `spawn_adapters` 统一启动。
+    pub fn with_diy(mut self, diy: Arc<DiyAdapter>) -> Self {
+        let needs_route = {
+            let mut routes = self.routes.get_mut().unwrap();
+            match routes.get(&Eco::Esp32) {
+                Some(_) => false,
+                None => {
+                    let idx = self.adapters.get_mut().unwrap().len();
+                    routes.insert(Eco::Esp32, idx);
+                    true
+                }
+            }
+        };
+        if needs_route {
+            let managed = ManagedAdapter::new(diy.clone(), |a: &DiyAdapter| a.health());
+            self.adapters.get_mut().unwrap().push(Arc::new(managed));
+        }
+        self.diy = Some(diy);
+        self
+    }
+
+    /// 当前挂载的自研设备适配器（未挂载时返回 `None`）。
+    pub fn diy_adapter(&self) -> Option<&Arc<DiyAdapter>> {
+        self.diy.as_ref()
+    }
+
+    /// 从存储读取已配对的自研设备配置与 token（token 来自 vault；缺失的条目跳过）。
+    /// `dwelld` 启动时调用，把结果逐个 `set_device` 到适配器上。
+    pub fn load_diy_devices(store: &Store) -> Vec<(DiyDeviceConfig, String)> {
+        let raw = match store.get_setting(DIY_SETTING_KEY) {
+            Ok(Some(v)) => v,
+            Ok(None) => return Vec::new(),
+            Err(e) => {
+                warn!(error = %e, "读取自研设备配置失败");
+                return Vec::new();
+            }
+        };
+        let cfgs: Vec<DiyDeviceConfig> = match serde_json::from_str(&raw) {
+            Ok(v) => v,
+            Err(e) => {
+                warn!(error = %e, "自研设备配置无法解析");
+                return Vec::new();
+            }
+        };
+        let mut out = Vec::with_capacity(cfgs.len());
+        for mut cfg in cfgs {
+            let Ok(Some(bytes)) = store.get_secret(&dwell_diy::token_secret_name(&cfg.device_id)) else {
+                warn!(device_id = %cfg.device_id, "自研设备缺少配对 token，已跳过");
+                continue;
+            };
+            let Ok(token) = String::from_utf8(bytes) else {
+                warn!(device_id = %cfg.device_id, "自研设备 token 不是 UTF-8，已跳过");
+                continue;
+            };
+            if cfg.normalize().is_err() {
+                warn!(device_id = %cfg.device_id, "自研设备配置无效，已跳过");
+                continue;
+            }
+            out.push((cfg, token));
+        }
+        out
+    }
+
+    fn diy(&self) -> Result<Arc<DiyAdapter>, DiyError> {
+        self.diy
+            .clone()
+            .ok_or_else(|| DiyError::Unsupported("当前中枢未启用 ESP32 / ESP8266 自研设备接入（模拟模式不支持）".into()))
+    }
+
+    /// 把已配对的自研设备配置写入 settings（token 由调用方单独写 vault）。
+    async fn persist_diy(&self) {
+        let (Some(diy), Some(store)) = (self.diy.clone(), self.store.clone()) else {
+            return;
+        };
+        let cfgs = diy.configs();
+        let res = tokio::task::spawn_blocking(move || -> Result<(), String> {
+            let json = serde_json::to_string(&cfgs).map_err(|e| e.to_string())?;
+            store.set_setting(DIY_SETTING_KEY, &json).map_err(|e| e.to_string())
+        })
+        .await;
+        match res {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => warn!(error = %e, "保存自研设备配置失败"),
+            Err(e) => warn!(error = %e, "保存自研设备配置任务失败"),
+        }
+    }
+
+    /// 把当前能源读数写入 settings（空数组时删除该键）。
+    fn persist_energy(&self, readings: &[EnergyReading]) -> Result<(), AppError> {
+        let Some(store) = self.store() else {
+            return Ok(());
+        };
+        if readings.is_empty() {
+            store.delete_setting(ENERGY_SETTING_KEY).map_err(|e| AppError::Persist(format!("清空能源读数失败：{e}")))?;
+            return Ok(());
+        }
+        let json = serde_json::to_string(readings).map_err(|e| AppError::Persist(format!("序列化能源读数失败：{e}")))?;
+        store.set_setting(ENERGY_SETTING_KEY, &json).map_err(|e| AppError::Persist(format!("保存能源读数失败：{e}")))
     }
 
     /// 标记本中枢连接的是进程内模拟家居（仅 `dwelld --sim` 使用）。
@@ -1876,6 +2002,178 @@ impl HubBackend for Hub {
         self.registry.publish_ack(ack.clone());
         ack
     }
+
+    // ------------------------------------------------------------------
+    // ESP32 / ESP8266 自研设备（dwell-diy）
+    // ------------------------------------------------------------------
+
+    async fn diy_devices(&self) -> Result<Vec<DiyDeviceView>, DiyError> {
+        match &self.diy {
+            Some(diy) => Ok(diy.views()),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    async fn diy_pair(&self, req: DiyPairRequest) -> Result<DiyDeviceView, DiyError> {
+        let diy = self.diy()?;
+        // 1) 先用请求字段构造配置并校验（host / port / token / kind / room_name）。
+        let mut cfg = DiyDeviceConfig {
+            device_id: String::new(),
+            host: req.host,
+            port: req.port,
+            name: req.name,
+            kind: req.kind,
+            room_name: req.room_name,
+            room_id: None,
+            chip: req.chip,
+            proto: req.proto.unwrap_or_else(|| dwell_diy::PROTO_HTTP.to_string()),
+            mqtt_topic: req.mqtt_topic,
+            added_at: 0,
+        };
+        cfg.normalize()?;
+        let token = dwell_diy::normalize_token(&req.token)?;
+        // 2) 探测 `GET /api/v1/info`：失败则不保存任何配置。
+        let meta = DiyAdapter::probe(&cfg.host, cfg.port, &token).await?;
+        cfg.device_id = meta.device_id.clone();
+        if cfg.name.is_empty() {
+            cfg.name = meta
+                .name
+                .clone()
+                .filter(|n| !n.trim().is_empty())
+                .unwrap_or_else(|| cfg.device_id.clone());
+        }
+        if cfg.chip.is_none() {
+            cfg.chip = Some(infer_diy_chip(None, meta.model.as_deref()));
+        }
+        if let Some(room) = cfg.room_name.clone() {
+            cfg.room_id = Some(diy_room_id(&room));
+        }
+        let existing = diy.configs().into_iter().find(|c| c.device_id == cfg.device_id);
+        cfg.added_at = existing
+            .as_ref()
+            .map(|c| c.added_at)
+            .filter(|t| *t > 0)
+            .unwrap_or_else(now_ms);
+        if cfg.room_name.is_none() {
+            if let Some(old) = &existing {
+                cfg.room_name = old.room_name.clone();
+                cfg.room_id = old.room_id.clone();
+            }
+        }
+        cfg.normalize()?;
+        // 3) 保存 token（vault）与配置（settings）。
+        if let Some(store) = self.store() {
+            store
+                .put_secret(&dwell_diy::token_secret_name(&cfg.device_id), token.as_bytes())
+                .map_err(|e| DiyError::Internal(format!("保存配对 token 失败：{e}")))?;
+        }
+        diy.set_device(cfg.clone(), token);
+        self.persist_diy().await;
+        // 4) 立即轮询一次并写入设备影子；轮询失败不算配对失败（设备已保存，错误显示在视图里）。
+        let _ = diy.poll_now(&cfg.device_id).await;
+        if let Some(dev) = diy.current_device(&cfg.device_id) {
+            self.registry.upsert_device(dev.clone());
+            self.persist_device(dev).await;
+        }
+        diy.view(&cfg.device_id)
+            .ok_or_else(|| DiyError::Internal("配对后无法读取设备视图".to_string()))
+    }
+
+    async fn diy_remove(&self, id: &str) -> Result<(), DiyError> {
+        let diy = self.diy()?;
+        let native = dwell_diy::native_id(id).to_string();
+        if !diy.remove_device(&native) {
+            return Err(DiyError::NotFound(id.to_string()));
+        }
+        if let Some(store) = self.store() {
+            if let Err(e) = store.delete_secret(&dwell_diy::token_secret_name(&native)) {
+                warn!(device_id = %native, error = %e, "删除自研设备 token 失败");
+            }
+        }
+        self.persist_diy().await;
+        let shadow_id = dwell_diy::model_id(&native);
+        self.registry.remove_device(&shadow_id);
+        self.delete_device(shadow_id).await;
+        Ok(())
+    }
+
+    async fn diy_test(&self, id: &str) -> Result<DiyDeviceView, DiyError> {
+        let diy = self.diy()?;
+        let native = dwell_diy::native_id(id).to_string();
+        let view = diy.test_device(&native).await?;
+        if let Some(dev) = diy.current_device(&native) {
+            self.registry.upsert_device(dev.clone());
+            self.persist_device(dev).await;
+        }
+        Ok(view)
+    }
+
+    // ------------------------------------------------------------------
+    // 能源模块（dwell-energy）：手工导入 / 本地计量读数，不做任何实时估算
+    // ------------------------------------------------------------------
+
+    async fn energy_summary(&self) -> Result<EnergySummary, AppError> {
+        let readings = self.energy.read().unwrap().clone();
+        Ok(dwell_energy::summarize(&readings))
+    }
+
+    async fn energy_import(&self, body: &str) -> Result<dwell_api::EnergyImportResult, AppError> {
+        let parsed = dwell_energy::parse_import(body).map_err(|e| AppError::Invalid(e.to_string()))?;
+        let mut guard = self.energy.write().unwrap();
+        let mut seen: HashSet<(i64, &'static str, u64, Option<u64>)> = guard
+            .iter()
+            .map(|r| (r.ts, r.kind.as_str(), r.value.to_bits(), r.cost.map(f64::to_bits)))
+            .collect();
+        let mut added = 0usize;
+        let mut skipped = 0usize;
+        for r in parsed {
+            let key = (r.ts, r.kind.as_str(), r.value.to_bits(), r.cost.map(f64::to_bits));
+            if !seen.insert(key) {
+                skipped += 1;
+                continue;
+            }
+            guard.push(r);
+            added += 1;
+        }
+        guard.sort_by_key(|r| r.ts);
+        if guard.len() > MAX_STORED_ENERGY_READINGS {
+            let drop_n = guard.len() - MAX_STORED_ENERGY_READINGS;
+            guard.drain(0..drop_n);
+        }
+        let total = guard.len();
+        let summary = dwell_energy::summarize(&guard);
+        let snapshot = guard.clone();
+        drop(guard);
+        self.persist_energy(&snapshot)?;
+        Ok(dwell_api::EnergyImportResult { added, skipped, total, summary })
+    }
+
+    async fn energy_clear(&self) -> Result<(), AppError> {
+        self.energy.write().unwrap().clear();
+        self.persist_energy(&[])
+    }
+}
+
+/// 由设备 `/info` 的 chip / model 字段推断芯片型号（仅作展示）。
+fn infer_diy_chip(chip: Option<&str>, model: Option<&str>) -> String {
+    let hay = format!("{} {}", chip.unwrap_or(""), model.unwrap_or("")).to_ascii_lowercase();
+    if hay.contains("esp8266") || hay.contains("nodemcu") {
+        "esp8266".to_string()
+    } else if hay.contains("esp32") || hay.is_empty() {
+        "esp32".to_string()
+    } else {
+        "esp32".to_string()
+    }
+}
+
+/// 由房间名派生稳定的房间 ID（同一房间名始终映射到同一 ID，便于设备按房间分组）。
+fn diy_room_id(room_name: &str) -> String {
+    let mut hash: u32 = 0x811c_9dc5;
+    for b in room_name.trim().as_bytes() {
+        hash ^= u32::from(*b);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    format!("diy-room-{hash:08x}")
 }
 
 /// 场景数量上限。

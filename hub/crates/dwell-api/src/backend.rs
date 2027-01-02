@@ -633,4 +633,72 @@ pub trait HubBackend: Send + Sync + 'static {
     async fn camera_cleanup(&self) -> Result<Vec<RecordingSegment>, CameraError> {
         Err(CameraError::Unsupported("backend does not support cameras".into()))
     }
+    // ------------------------------------------------------------------
+    // ESP32 / ESP8266 自研设备（dwell-diy）。默认不支持；真实中枢（dwelld）覆盖实现。
+    // ------------------------------------------------------------------
+
+    /// 已配对的自研设备列表（不含 token）。
+    async fn diy_devices(&self) -> Result<Vec<dwell_diy::DiyDeviceView>, dwell_diy::DiyError> {
+        Ok(Vec::new())
+    }
+
+    /// 探测并配对一台自研设备：`GET /api/v1/info` 校验通过后保存配置与 token，并立即轮询状态。
+    async fn diy_pair(
+        &self,
+        _req: dwell_diy::DiyPairRequest,
+    ) -> Result<dwell_diy::DiyDeviceView, dwell_diy::DiyError> {
+        Err(dwell_diy::DiyError::Unsupported(
+            "backend does not support diy devices".into(),
+        ))
+    }
+
+    /// 删除一台已配对的自研设备（同时删除设备影子与保存的 token）。
+    async fn diy_remove(&self, _id: &str) -> Result<(), dwell_diy::DiyError> {
+        Err(dwell_diy::DiyError::Unsupported(
+            "backend does not support diy devices".into(),
+        ))
+    }
+
+    /// 测试连接：立即轮询一次 `/api/v1/info` + `/api/v1/state`。
+    async fn diy_test(&self, _id: &str) -> Result<dwell_diy::DiyDeviceView, dwell_diy::DiyError> {
+        Err(dwell_diy::DiyError::Unsupported(
+            "backend does not support diy devices".into(),
+        ))
+    }
+
+    // ------------------------------------------------------------------
+    // 能源模块（dwell-energy）：手工导入 / 本地计量读数，不做任何实时估算。
+    // ------------------------------------------------------------------
+
+    /// 能源汇总（日 / 月序列、分种类合计、数据来源说明）；无数据时 `has_data=false`。
+    async fn energy_summary(&self) -> Result<dwell_energy::EnergySummary, AppError> {
+        Ok(dwell_energy::empty_summary())
+    }
+
+    /// 批量导入读数（JSON 数组或 CSV 文本），返回新增/跳过条数与最新汇总。
+    async fn energy_import(&self, _body: &str) -> Result<EnergyImportResult, AppError> {
+        Err(AppError::Unsupported(
+            "backend does not support energy import".into(),
+        ))
+    }
+
+    /// 清空全部能源读数。
+    async fn energy_clear(&self) -> Result<(), AppError> {
+        Err(AppError::Unsupported(
+            "backend does not support energy import".into(),
+        ))
+    }
+}
+
+/// `POST /api/v1/energy/readings` 的响应。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EnergyImportResult {
+    /// 本次新增的读数条数。
+    pub added: usize,
+    /// 因与已有读数重复而跳过的条数。
+    pub skipped: usize,
+    /// 导入后的读数总数。
+    pub total: usize,
+    /// 导入后的最新汇总。
+    pub summary: dwell_energy::EnergySummary,
 }

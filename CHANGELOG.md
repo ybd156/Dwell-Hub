@@ -4,6 +4,10 @@
 
 更新记录按天汇总：每天只在顶部保留一节 `## [当日最新版本号] - 日期`，当天后续更新在同一节里追加编号条目并更新标题版本号，不再一天堆多条版本记录。`scripts/release.sh` 会校验该小节存在，把它作为 GitHub Release 的版本说明并上传更新包与 SHA-256；应用内「系统更新」页展示同一份记录。
 
+## [未发布] - 2027-01-02
+1. **新增 ESP32 / ESP8266 自研设备接入**：新 crate `dwell-diy` 按统一 JSON 协议（`GET /api/dwell/v1/state`、`POST /api/dwell/v1/command`）实现适配器，支持配对 token、能力声明、HTTP 轮询状态 upsert 到 Registry 与命令下发；新增 REST `/api/v1/diy/devices`（列表、配对添加、删除、`/{id}/test` 探测），配置持久化到 settings `diy.devices`，dwelld 启动时自动加载挂载。前端「添加设备」新增「ESP32 / ESP8266 自研设备」入口与配对表单。MQTT 仅保留配置字段，未用真实硬件验证。
+2. **新增能源计量导入与汇总**：新 crate `dwell-energy` 解析 JSON 数组或 CSV 文本的 `{ts, kind: electricity|water|gas, value, unit, cost?}` 读数并做按日 / 月汇总；新增 REST `/api/v1/energy`（GET 汇总、POST `/readings` 批量导入、DELETE 清空）。国网 / 南网 / 水 / 燃气无公开个人 API，不提供实时读数，也不伪造数据；前端能源页替换为真实导入表单、总览卡片、纯 SVG 日 / 月图表与数据来源说明，无数据时显示真实空态。
+
 ## [2027.102.2] - 2027-01-02
 1. **加固飞牛应用内更新安装确认**：`appcenter-cli` 的输出写入安装日志，命令 30 秒超时并回收；只有安装目录 `manifest` 的版本真正变成目标版本才重启，避免旧进程被重新拉起后反复下载同一更新包。
 2. **放宽应用中心安装等待窗口**：`appcenter-cli` 返回后等待安装目录 manifest 变为目标版本；若 30 秒内未确认安装，自动转入应用内自更新兜底。

@@ -8,6 +8,8 @@ publish.workspace = true
 [dependencies]
 dwell-core = { path = "../dwell-core" }
 dwell-camera = { path = "../dwell-camera" }
+dwell-diy = { path = "../dwell-diy" }
+dwell-energy = { path = "../dwell-energy" }
 async-trait.workspace = true
 serde.workspace = true
 serde_json.workspace = true
