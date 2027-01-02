@@ -2,7 +2,7 @@
  * 栖居 · 实时摄像头（cameras-live.js）
  * ------------------------------------------------------------
  * 只在中枢 live 模式下工作：把 /api/v1/cameras 的真实摄像头渲染成
- *   - 安防页的摄像头卡片（views/security.js 调用 QJ.camLive.cardHtml / emptyHtml）
+ *   - 可复用的摄像头卡片片段（cardHtml / emptyHtml；安防页已不再直接展示摄像头）
  *   - #/camera/:id 实时预览页（MSE 播放中枢转发的 fMP4，H.264）
  *   - 添加摄像头表单（ONVIF / RTSP / GB/T 28181）
  * 演示模式的假摄像头画面由 views/camera.js 负责，这里不碰。
