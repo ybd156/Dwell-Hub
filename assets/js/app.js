@@ -17,7 +17,7 @@
 
   var TABS = [['home', 'home', '首页'], ['smart', 'sparkles', '智能'], ['security', 'shield-check', '安防'], ['energy', 'bolt', '能源'], ['me', 'user', '我的']];
   var TAB_OF = { home: 1, smart: 1, security: 1, energy: 1, me: 1 };
-  var ROUTES = ['home', 'room', 'devices', 'device', 'camera', 'smart', 'security', 'energy', 'nvr', 'messages', 'me', 'family', 'ecosystems', 'accounts', 'add', 'update', 'remote'];
+  var ROUTES = ['home', 'room', 'devices', 'device', 'camera', 'smart', 'security', 'energy', 'messages', 'me', 'family', 'ecosystems', 'accounts', 'add', 'update', 'remote'].concat(QJ.moduleRouteNames ? QJ.moduleRouteNames() : []);
 
   var current = { name: '', param: '', hash: '' };
   var stack = [], pending = 'push';
@@ -1322,7 +1322,7 @@
       + ((QJ.homesLive && QJ.homesLive.sidebarSection) ? QJ.homesLive.sidebarSection() : '') + '<div class="sb-label">导航</div>'
       + '<nav class="sb-nav" aria-label="主导航">' + TABS.map(function (t) {
         return '<button class="sb-item" data-go="#/' + t[0] + '" data-tab="' + t[0] + '"><span class="sb-ic">' + ic(t[1]) + '</span><span class="sb-text">' + t[2] + '</span></button>';
-      }).join('') + '</nav>'
+      }).join('') + (QJ.renderSidebarModules ? QJ.renderSidebarModules() : '') + '</nav>'
       + '<div class="sb-foot">'
       + '<div class="sb-hub"><span class="sb-hub-dot" style="background:' + L.dot + '"></span><div><b>家庭中枢</b><small>' + L.hubSub + '</small></div></div>'
       + '<button class="sb-user" data-go="#/me" aria-label="我的账户"><span class="sb-avatar">' + QJ.esc(avatarChar) + '</span><span class="sb-user-text"><b>' + userName + '</b><small>' + userRole + '</small></span><span class="sb-user-chev">' + ic('chevron-right') + '</span></button>'

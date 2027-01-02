@@ -111,12 +111,6 @@
   };
 
   /* ================================================================ NVR 录像机 */
-  QJV.nvr = function (d) {
-    /* NVR 真实页面：委托给 nvr.js（QJ.nvr.view），只展示中枢返回的真实通道/录像段/事件/存储状态 */
-    if (QJ.nvr && QJ.nvr.view) return QJ.nvr.view(d);
-    return devNav(d) + '<div class="empty">' + ic('server-2') + '<b>NVR 视图未加载</b><span>请确认 assets/js/nvr.js 已随页面加载</span></div>';
-  };
-
   /* ================================================================ 智能（场景 / 自动化） */
   QJV.AUTO_TPL = [
     { key: 'geofence', name: '回家自动亮灯', desc: '到家开门时，客厅灯光自动亮起', icon: 'home-bolt', color: '#C2781A', bg: '#FBEBD3', whenIcon: 'door', when: '入户门打开', cond: '时间在 18:00–23:00 之间', thenIcon: 'bulb', then: '客厅主灯亮起 · 亮度 60%', last: '今天 19:24' },
@@ -191,9 +185,8 @@
     if (nvr) {
       var pct = Math.round(nvr.storageUsed / nvr.storageTotal * 100);
       html += '<button class="nvr-card" data-go="#/device/' + nvr.id + '"><div class="icon-tile" style="--tb:#E0F2EF;--tc:#0E7C72">' + ic('server-2') + '</div><div class="nvr-card-main"><div class="nvr-card-title">' + esc(nvr.name) + ' · 录像存储</div><div class="nvr-card-sub">' + nvr.used + '/' + nvr.channels + ' 路录像中 · 已用 ' + nvr.storageUsed + 'TB / ' + nvr.storageTotal + 'TB</div><div class="nvr-bar" style="margin-top:8px"><i style="width:' + pct + '%"></i></div></div>' + ic('chevron-right', 'chev') + '</button>';
-    } else if (isLive) {
-      html += '<button class="nvr-card" data-go="#/nvr"><div class="icon-tile" style="--tb:#E0F2EF;--tc:#0E7C72">' + ic('server-2') + '</div><div class="nvr-card-main"><div class="nvr-card-title">NVR 录像中心</div><div class="nvr-card-sub">实时监看 · 24 小时时间轴回放 · 事件与录像设置</div></div>' + ic('chevron-right', 'chev') + '</button>';
     }
+    if (QJ.renderSecurityModules) html += QJ.renderSecurityModules();
     html += '<div class="sec-head sh-sens"><h2 class="sec-title">传感器</h2><span class="sec-note">' + sensorsOnline + ' 台在线</span></div>'
       + '<div class="card list sens-list">' + sensors.map(_.deviceRow).join('') + '</div>'
       + '<div class="sec-head sh-events"><h2 class="sec-title">最近事件</h2><button class="sec-more" data-go="#/messages">全部 ' + ic('chevron-right') + '</button></div>'
@@ -250,7 +243,7 @@
       + menu('link', '#E4EEFC', '#2E6FD9', '生态接入', ecoN + ' 个已连接', 'data-go="#/ecosystems"')
       + menu('key', '#E4EEFC', '#2E6FD9', '账号绑定', ((QJ.live && QJ.live.accounts && QJ.live.accounts.length) || 0) + ' 个已绑定', 'data-go="#/accounts"')
       + menu('bolt', '#FBEBD3', '#C2781A', '能源与用电', (QJ.platformLive && QJ.platformLive.energyHasData()) ? (QJ.platformLive.energyReadings() + ' 条读数') : '手工导入', 'data-go="#/energy"')
-      + menu('server-2', '#E0F2EF', '#0E7C72', 'NVR 录像中心', '实时监看 · 回放', 'data-go="#/nvr"')
+      + (QJ.renderMeModules ? QJ.renderMeModules() : '')
       + '</div><div class="menu menu-b">'
       + menu('plus', '#DDEBE2', '#1F5A43', '添加设备', '', 'data-go="#/add"')
       + menu('bell', '#FBEBD3', '#C2781A', '消息通知', st.notify ? '已开启' : '已关闭', 'data-act="toggle-setting" data-key="notify"')

@@ -453,4 +453,15 @@
     state: N
   };
   QJV.nvr = function () { return QJ.nvr.view(); };
+  if (QJ.registerModule) {
+    QJ.registerModule({
+      id: 'nvr', route: 'nvr', title: 'NVR 录像中心', view: QJ.nvr.view,
+      sidebar: { icon: 'server-2', label: 'NVR 监控', order: 60 },
+      meMenu: { icon: 'server-2', bg: '#E0F2EF', color: '#0E7C72', label: 'NVR 录像中心', right: '实时监看 · 回放' },
+      securityCard: function () {
+        var n = (live().cameras || []).length;
+        return { icon: 'server-2', title: 'NVR 录像中心', sub: (n ? n + ' 路摄像头' : '尚未接入摄像头') + ' · 实时监看、24 小时回放、事件与录像设置' };
+      }
+    });
+  }
 })();
